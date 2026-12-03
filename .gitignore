@@ -1,0 +1,24 @@
+# Python and local tooling
+__pycache__/
+*.py[cod]
+.venv/
+vendor/
+.pytest_cache/
+.ruff_cache/
+
+# Local runtime data, credentials and deployment artifacts
+.relay/
+.env
+.env.*
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.pem
+*.key
+admin-key
+tunnel-token
+/ops/
+/releases/
