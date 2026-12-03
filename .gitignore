@@ -8,6 +8,7 @@ vendor/
 
 # Local runtime data, credentials and deployment artifacts
 .relay/
+/data/
 .env
 .env.*
 *.db

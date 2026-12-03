@@ -1,0 +1,10 @@
+# Allow only runtime sources into the build context.
+**
+!Dockerfile
+!requirements.lock
+!relay.py
+!relay_schema.py
+!scripts/
+!scripts/prepare_data.py
+!web/
+!web/**

@@ -13,7 +13,7 @@ def main():
         b=p.chromium.launch_persistent_context(d,headless=False,executable_path=chrome,viewport={'width':1280,'height':900})
         try:
             page=b.pages[0]; page.on('pageerror',lambda exc:errors.append(str(exc)))
-            page.goto(url); expect(page.get_by_text('今天，谁交班了？')).to_be_visible()
+            page.goto(url); expect(page.get_by_text('让每次交班，都有迹可循。')).to_be_visible()
             page.get_by_label('管理员密钥').fill(key); page.get_by_role('button',name='进入工作台').click()
             page.get_by_text('＋ 新建项目').click(); f=page.locator('#project-form')
             f.locator('[name="slug"]').fill('browser-check'); f.locator('[name="name"]').fill('项目工作台验收');f.locator('[name="description"]').fill('证据与决策归档'); f.get_by_role('button').click()
@@ -47,7 +47,7 @@ def main():
             page.set_viewport_size({'width':390,'height':840})
             widths=page.evaluate('''() => ({v:innerWidth, actual:document.documentElement.scrollWidth, spill:[...document.querySelectorAll('body *')].filter(x=>x.getBoundingClientRect().right>innerWidth).slice(0,12).map(x=>[x.tagName,x.className,x.getBoundingClientRect().right])})''')
             assert widths['v']==390 and widths['actual']<=390 and not widths['spill'], widths
-            page.get_by_role('button',name='退出').click(); expect(page.get_by_text('今天，谁交班了？')).to_be_visible()
+            page.get_by_role('button',name='退出工作台').click(); expect(page.get_by_text('让每次交班，都有迹可循。')).to_be_visible()
             assert not errors, errors
         finally: b.close()
     print('PASS: headed UI login, create project/role, issue key, real intake, details, filters, trash cancel/delete/restore, mobile layout and logout')

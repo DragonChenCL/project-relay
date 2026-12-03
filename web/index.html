@@ -1,1 +1,87 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>交班 · Agent 项目工作台</title><link rel="stylesheet" href="/assets/style.css"><link rel="stylesheet" href="/assets/trash.css"><script src="/assets/app.js?v=2" defer></script></head><body><header><a href="/" class="brand"><span class="logo">↳</span> 交班 <small>PROJECT RELAY</small></a><button id="logout" class="quiet" hidden>退出</button></header><main><div id="notice" role="status" hidden></div><section id="gate" class="card gate"><p class="eyebrow">PRIVATE WORKSPACE</p><h1>今天，谁交班了？</h1><p>把智能体的产出留在项目里，不用再翻聊天。</p><form id="login"><label>管理员密钥<input name="key" type="password" required autocomplete="current-password"></label><button>进入工作台</button></form></section><section id="desk" hidden><aside><div class="aside-title">我的项目</div><nav id="projects" aria-label="项目"></nav><details id="new-project"><summary>＋ 新建项目</summary><form id="project-form"><label>名称<input name="name" required maxlength="100"></label><label>标识<input name="slug" required pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="market-research"></label><label>描述<textarea name="description" maxlength="1200"></textarea></label><button>创建项目</button></form></details></aside><article id="workspace"></article></section></main><dialog id="detail"><div class="dialoghead"><p class="eyebrow" id="detail-label">交班详情</p><form method="dialog"><button class="quiet" aria-label="关闭">关闭</button></form></div><div id="details"></div></dialog></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#f5f7f2">
+  <title>交班 · Agent 项目工作台</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <link rel="stylesheet" href="/assets/trash.css">
+  <script src="/assets/app.js?v=3" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <a href="/" class="brand" aria-label="交班项目工作台首页">
+      <span class="logo" aria-hidden="true">↳</span>
+      <span class="brand-copy">交班 <small>PROJECT RELAY</small></span>
+    </a>
+    <div class="header-status"><span class="status-dot" aria-hidden="true"></span>私有协作空间</div>
+    <button id="logout" class="quiet logout" hidden>退出工作台</button>
+  </header>
+
+  <main class="page-shell">
+    <div id="notice" role="status" aria-live="polite" hidden></div>
+
+    <section id="gate" class="gate card" aria-labelledby="login-title">
+      <div class="gate-copy">
+        <p class="eyebrow">PRIVATE WORKSPACE</p>
+        <h1 id="login-title">让每次交班，都有迹可循。</h1>
+        <p>把智能体的产出留在项目里，让上下游协作和证据引用清楚可见。</p>
+        <div class="gate-points">
+          <span><b>01</b> 项目隔离</span>
+          <span><b>02</b> 角色协作</span>
+          <span><b>03</b> 证据留档</span>
+        </div>
+      </div>
+      <div class="gate-panel">
+        <span class="gate-mark" aria-hidden="true">↗</span>
+        <h2>欢迎回来</h2>
+        <p class="sub">使用管理员密钥进入你的工作台。</p>
+        <form id="login">
+          <label for="admin-key">管理员密钥</label>
+          <input id="admin-key" name="key" type="password" required autocomplete="current-password" placeholder="粘贴管理员密钥">
+          <button class="primary" type="submit">进入工作台 <span aria-hidden="true">→</span></button>
+        </form>
+        <p class="secure-note"><span aria-hidden="true">●</span> 密钥仅用于本次登录验证</p>
+      </div>
+    </section>
+
+    <section id="desk" class="desk-layout" hidden>
+      <aside class="sidebar" aria-label="项目导航">
+        <div class="aside-heading">
+          <div class="aside-title">工作空间</div>
+          <span class="workspace-glyph" aria-hidden="true">⌂</span>
+        </div>
+        <nav id="agents-nav" aria-label="智能体目录">
+          <button id="agents-link" class="nav" type="button" aria-current="false">智能体目录</button>
+        </nav>
+        <p class="sidebar-caption">我的项目</p>
+        <nav id="projects" aria-label="项目"></nav>
+        <details id="new-project" class="create-project">
+          <summary><span class="plus-icon" aria-hidden="true">＋</span> 新建项目</summary>
+          <form id="project-form">
+            <label for="project-name">项目名称</label>
+            <input id="project-name" name="name" required maxlength="100" placeholder="例如：产品增长研究">
+            <label for="project-slug">项目标识</label>
+            <input id="project-slug" name="slug" required pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="product-growth">
+            <label for="project-description">项目简介 <span class="optional">选填</span></label>
+            <textarea id="project-description" name="description" maxlength="1200" placeholder="这个项目要解决什么问题？"></textarea>
+            <button class="primary" type="submit">创建项目 <span aria-hidden="true">→</span></button>
+          </form>
+        </details>
+        <div class="sidebar-foot"><span class="status-dot" aria-hidden="true"></span> 你的数据只在此项目中共享</div>
+      </aside>
+      <article id="workspace" class="workspace"></article>
+    </section>
+  </main>
+
+  <dialog id="detail" aria-labelledby="detail-label">
+    <div class="dialoghead">
+      <div><p class="eyebrow" id="detail-label">交班详情</p><span class="dialog-subtitle">完整内容与关联证据</span></div>
+      <form method="dialog"><button class="quiet close-button" aria-label="关闭">×</button></form>
+    </div>
+    <div id="details"></div>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,31 @@
+services:
+  relay:
+    image: project-relay:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    user: "${RELAY_UID:-10001}:${RELAY_GID:-10001}"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "${RELAY_BIND:-127.0.0.1}:${RELAY_PORT:-18457}:18457"
+    environment:
+      RELAY_DB: /app/data/relay.db
+      RELAY_ADMIN_FILE: /app/data/admin-key
+      RELAY_HOST: "${RELAY_HOST:-127.0.0.1:18457}"
+      RELAY_ORIGIN: "${RELAY_ORIGIN:-http://127.0.0.1:18457}"
+    volumes:
+      - type: bind
+        source: ./data
+        target: /app/data
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
