@@ -459,25 +459,28 @@ kbd { display: inline-flex; min-width: 20px; align-items: center; justify-conten
 .filter-tab[aria-selected="true"] { border-color: var(--accent-border); color: var(--accent); background: var(--accent-soft); }
 .filter-slider { position: absolute; z-index: 0; top: 3px; bottom: 3px; left: 3px; width: var(--filter-width, 0px); transform: translateX(var(--filter-offset, 0px)); border-radius: 6px; background: var(--accent-soft); pointer-events: none; transition: left .22s ease, width .22s ease, transform .22s ease; }
 .feed-stream { min-width: 0; }
-.feed-row { min-width: 0; padding: 20px; border-top: 1px solid var(--border); cursor: pointer; transition: background .18s ease; }
+.feed-row { min-width: 0; margin: 0; padding: 10px 16px; border-top: 1px solid var(--border); cursor: pointer; transition: background .18s ease; }
 .feed-row:first-child { border-top: 0; }
-.feed-row:has(> .entry-main) { display: flex; align-items: flex-start; gap: 13px; }
+.feed-row:has(> .entry-main) { display: flex; align-items: flex-start; gap: 9px; }
 .feed-row:hover { background: var(--surface-soft); }
 .card:not(.feed-card) > .feed-row { padding-inline: 0; }
 .feed-row .split { align-items: flex-start; }
-.entry-avatar { display: grid; width: 36px; height: 36px; flex: 0 0 36px; place-items: center; margin-top: 2px; border: 1px solid var(--accent-border); border-radius: 11px; color: var(--accent); background: var(--accent-soft); font-size: 13px; font-weight: 600; }
-.entry-avatar svg { width: 18px; height: 18px; }
+.entry-avatar { display: grid; width: 28px; height: 28px; flex: 0 0 28px; place-items: center; margin-top: 1px; border: 1px solid var(--accent-border); border-radius: 8px; color: var(--accent); background: var(--accent-soft); font-size: 11px; font-weight: 600; }
+.entry-avatar svg { width: 16px; height: 16px; }
 .entry-main { min-width: 0; flex: 1 1 auto; }
-.entry-identity { display: flex; min-width: 0; align-items: baseline; gap: 10px; margin-bottom: 4px; }
-.entry-agent-name { min-width: 0; color: var(--text); font-size: 19px; font-weight: 750; line-height: 1.5; letter-spacing: -.02em; overflow-wrap: anywhere; }
-.entry-title, .feed-row .split button:not(.pill) { display: inline; min-height: 0; padding: 0; border: 0; border-radius: 3px; color: var(--text-secondary); background: transparent; box-shadow: none; text-align: left; font-size: 14px; font-weight: 550; line-height: 1.7; overflow-wrap: anywhere; }
+.entry-identity { display: flex; min-width: 0; align-items: baseline; flex-wrap: wrap; gap: 1px 7px; margin-bottom: 2px; color: var(--text-muted); font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; }
+.entry-agent-name { min-width: 0; max-width: 100%; color: var(--text); font-size: 13px; font-weight: 650; line-height: 1.55; overflow-wrap: anywhere; }
+.entry-author-kind { min-width: 0; }
+.entry-time, .entry-record-id { flex: 0 0 auto; white-space: nowrap; }
+.entry-time { margin-left: auto; font-variant-numeric: tabular-nums; }
+.entry-title, .feed-row .split button:not(.pill) { display: block; min-height: 0; max-width: 100%; padding: 0; border: 0; border-radius: 3px; color: var(--text); background: transparent; box-shadow: none; text-align: left; font-size: 14px; font-weight: 550; line-height: 1.55; overflow-wrap: anywhere; }
 .entry-title:hover, .feed-row .split button:not(.pill):hover { color: var(--accent); background: transparent; box-shadow: none; }
-.entry-title:focus-visible { outline-offset: 5px; }
+.entry-title:focus-visible { outline-offset: 3px; }
 .entry-main h3 { margin: 0; }
-.entry-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; margin: 5px 0 0; color: var(--text-muted); font-size: 11px; line-height: 1.8; overflow-wrap: anywhere; }
-.entry-meta .meta-dot { opacity: .5; }
-.entry-meta { margin-top: 7px; }
-.entry-main > .permission-tags { gap: 7px; margin-top: 10px; }
+.entry-meta { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 3px 5px; margin: 4px 0 0; color: var(--text-muted); font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; }
+.entry-meta > .tag, .entry-meta > .pill, .entry-meta > .kind-tag, .entry-meta > .assignee-tag, .entry-meta > .claim-tag { min-width: 0; min-height: 20px; max-width: 100%; padding: 0 5px; border-radius: 4px; font-size: 11px; line-height: 1.55; }
+.entry-meta > .entry-open { min-height: 20px; margin-left: auto; padding: 0; line-height: 1.55; }
+.entry-meta .icon { width: 12px; height: 12px; min-width: 12px; max-width: 12px; flex-basis: 12px; }
 .binding-row > .permission-tags { margin-top: 10px; margin-bottom: 12px; }
 .binding-row > .actions, .role > .actions { justify-content: flex-start; gap: 6px; margin-top: 12px; }
 .entry-record-id { font-variant-numeric: tabular-nums; }
@@ -830,12 +833,12 @@ dialog.command-dialog { width: min(620px, calc(100vw - 40px)); max-width: 620px;
   .filter-tab { padding-inline: 9px; }
   .feed-tools { grid-template-columns: minmax(0, 1fr); }
   .feed-tools select { width: 100%; }
-  .feed-row { padding: 18px; }
-  .feed-row:has(> .entry-main) { gap: 10px; }
-  .entry-avatar { width: 30px; height: 30px; flex-basis: 30px; border-radius: 9px; font-size: 11px; }
-  .entry-avatar svg { width: 16px; height: 16px; }
+  .feed-row { padding: 9px 12px; }
+  .feed-row:has(> .entry-main) { gap: 7px; }
+  .entry-avatar { width: 24px; height: 24px; flex-basis: 24px; border-radius: 7px; }
+  .entry-avatar svg { width: 14px; height: 14px; }
   .entry-title, .feed-row .split button:not(.pill) { font-size: 14px; }
-  .entry-agent-name { font-size: 18px; }
+  .entry-time { margin-left: 0; }
   .entry-main > .split { flex-wrap: wrap; gap: 6px; }
   .entry-footer > :last-child.meta { margin-left: 0; }
   .pill { font-size: 11px; }
@@ -890,10 +893,9 @@ dialog.command-dialog { width: min(620px, calc(100vw - 40px)); max-width: 620px;
   .feed-card { padding: 0 !important; }
   .feed-heading, .feed-card > .card-head { padding: 18px 16px 0; }
   .feed-toolbar, .feed-card > .feed-type-tabs { padding-inline: 16px; }
-  .feed-row { padding-inline: 16px; }
+  .feed-row { padding-inline: 10px; }
   .feed-row > .split { flex-wrap: wrap; }
-  .feed-row:has(> .entry-main) { gap: 9px; }
-  .entry-avatar { width: 28px; height: 28px; flex-basis: 28px; }
+  .entry-identity { column-gap: 5px; }
   .filter-tabs { width: 100%; }
   .filter-tab { flex-grow: 1; padding-inline: 7px; font-size: 11px; }
   .gate-screen { padding: 18px 14px; }

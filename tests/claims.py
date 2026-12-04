@@ -41,6 +41,10 @@ class ClaimTests(unittest.TestCase):
         self.assertEqual({k: v for k, v in before.items() if k not in CLAIM_COLUMNS},
                          {k: v for k, v in after.items() if k not in CLAIM_COLUMNS})
 
+    def assert_admin_view(self, admin_view, agent_view):
+        self.assertNotIn('read', admin_view, 'administrator views have no agent read perspective')
+        self.assertEqual(admin_view, {key: value for key, value in agent_view.items() if key != 'read'})
+
     def test_legacy_self_claim_is_idempotent_without_changing_publish(self):
         token = self.issue_role()['token']
         item, payload = self.task()
@@ -59,13 +63,14 @@ class ClaimTests(unittest.TestCase):
         with mock.patch.object(relay, 'now', return_value='2030-01-01T00:00:00+00:00'):
             second_key = self.issue_role()['token']
             self.assertEqual(self.self_claim(second_key, item, path=True), first)
-            self.assertEqual(self.admin_claim(item), first)
+            self.assertIs(first['read'], True)
+            self.assert_admin_view(self.admin_claim(item), first)
         self.assertEqual(self.write(self.p + '/entries', payload), {'id': item, 'duplicate': True})
         self.assertEqual(self.snapshot(item)['checksum'], before['checksum'])
         other = self.issue_role('other')['token']
         self.self_claim(other, item, 409)
         self.admin_claim(item, claimant_id='other', code=409)
-        self.assertEqual(self.read(self.p + '/entries/' + str(item)), first)
+        self.assert_admin_view(self.read(self.p + '/entries/' + str(item)), first)
 
     def test_global_identity_claim_path_http_mcp_and_derived_name(self):
         identity, key = self.issue_agent(permissions=['entries:read', 'entries:write'])
@@ -112,11 +117,11 @@ class ClaimTests(unittest.TestCase):
             self.assertEqual(c.execute('SELECT count(*) FROM agent_credential').fetchone()[0], 0)
             self.assertEqual(c.execute('SELECT count(*) FROM credential').fetchone()[0], 0)
         token = self.write('/admin/agents/' + identity['id'] + '/key', {}, 201)['token']
-        self.assertEqual(self.self_claim(token, item, workspace='one'), first)
+        self.assertEqual(self.self_claim(token, item, workspace='one'), {**first, 'read': False})
         role_task, _ = self.task(assignee_type='role', assignee_id='other')
         role_first = self.admin_claim(role_task, claimant_id='other')
         role_token = self.issue_role('other')['token']
-        self.assertEqual(self.self_claim(role_token, role_task), role_first)
+        self.assertEqual(self.self_claim(role_token, role_task), {**role_first, 'read': False})
 
     def test_assignee_rules_and_readonly_nomination_remain_compatible(self):
         writer = self.issue_role()['token']
@@ -203,7 +208,7 @@ class ClaimTests(unittest.TestCase):
         self.write(self.p + '/agents/' + identity['id'], {'permissions': ['entries:read']}, method='PUT')
         self.self_claim(token, item, 403, workspace='one')
         self.admin_claim(item, 'agent', identity['id'], 403)
-        self.assertEqual(self.read(self.p + '/entries/' + str(item)), first)
+        self.assert_admin_view(self.read(self.p + '/entries/' + str(item)), first)
         self.write(self.p + '/agents/' + identity['id'], {}, method='DELETE')
         self.self_claim(token, item, 403, workspace='one', path=True)
         self.admin_claim(item, 'agent', identity['id'], 403)

@@ -135,8 +135,19 @@ def agent_archive_and_credential_cipher(c):
     c.execute('ALTER TABLE agent_credential ADD COLUMN token_prefix TEXT')
 
 
+def entry_reads(c):
+    # Reader IDs retain their identity namespace; authors are implicitly read in
+    # the application, so historical entries require no synthetic read records.
+    c.execute('''CREATE TABLE entry_read(
+        entry_id INTEGER NOT NULL REFERENCES entry(id),
+        reader_type TEXT NOT NULL CHECK(reader_type IN ('agent','role')),
+        reader_id TEXT NOT NULL, read_at TEXT NOT NULL,
+        PRIMARY KEY(entry_id,reader_type,reader_id))''')
+    c.execute('CREATE INDEX entry_read_reader ON entry_read(reader_type,reader_id,entry_id)')
+
+
 MIGRATIONS = (legacy, global_agents, entry_confirmation, entry_assignment, entry_claims, collaboration_features,
-              workspace_context, agent_archive_and_credential_cipher)
+              workspace_context, agent_archive_and_credential_cipher, entry_reads)
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

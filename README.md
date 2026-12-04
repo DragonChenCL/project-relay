@@ -41,9 +41,9 @@ python -m uvicorn relay:app --host 127.0.0.1 --port 18457 --no-access-log
 
 1. 管理员在网页里创建项目、添加角色、签发独立密钥。只读角色可读取该项目，但不能上传。每个密钥均可单独撤销。
 2. 现有 Agent 继续照自己的计划采集数据。完成后用 MCP `publish_result`，或 `POST /api/v1/entries` 上传给项目。建议使用同一个 `job` 和稳定的 `run_id` 重试；同内容返回既有 ID，异内容返回 409。不要用每次重试都变化的时间戳当 ID。
-3. 消费 Agent 调用 `read_changes(after=已处理游标)`，按顺序读取；详情用 `get_entry`。处理成功后再保存 `next_after`。下游产出可在 `input_ids` 中引用输入记录，网页能点回证据。
+3. 消费 Agent 调用 `read_changes(after=已处理游标)`，按顺序读取；详情用 `get_entry`。两者的条目都有调用者视角的 `read` 布尔值；处理成功后可调用 `mark_read(entry_ids=[条目ID], workspace="空间slug")` 再保存 `next_after`。只看当前未读时用 `read_changes(unread_only=true, after=0, workspace="空间slug")`，下游产出可在 `input_ids` 中引用输入记录，网页能点回证据。
 
-MCP 提供 16 个工具：空间发现与上下文、成员和角色查询、元信息维护、条目发布与读取、任务认领/退领/完成、显式验收以及分块附件读取。传输使用无状态 Streamable HTTP `/mcp`，优先配合 `Authorization: Bearer <角色或全局智能体密钥>`；只支持 URL 的旧角色客户端可以使用控制台生成的专用链接。完整链接等同密钥。`initialize.serverInfo.version` 与 `project_info.server_version` 返回同一服务版本；`project_info.schema_version` 返回数据库版本。
+MCP 提供 17 个工具：空间发现与上下文、成员和角色查询、元信息维护、条目发布与读取、按身份标记已读、任务认领/退领/完成、显式验收以及分块附件读取。传输使用无状态 Streamable HTTP `/mcp`，优先配合 `Authorization: Bearer <角色或全局智能体密钥>`；只支持 URL 的旧角色客户端可以使用控制台生成的专用链接。完整链接等同密钥。`initialize.serverInfo.version` 与 `project_info.server_version` 返回同一服务版本；`project_info.schema_version` 返回数据库版本。
 
 ### Agent 任务提示词示例
 
@@ -81,7 +81,9 @@ MCP 提供 16 个工具：空间发现与上下文、成员和角色查询、元
 
 `list_roles` 查询角色定义，`define_role` 定义或更新名称、简介，新角色默认只读；`set_member_role(member_id, role_slug, workspace)` 设置智能体在空间内的角色，传 null 清空。按角色指派的任务可由该角色身份或归属该角色的智能体领取，仍检查领取者自己的写权限。`update_member` 维护简介和空间职责，`update_workspace` 维护空间简介、目标 `goal` 和共享约定 `conventions`；文本字段可分别更新，省略/null 保留原值，空串清空，不修改凭据与权限。MCP 侧全局智能体简介仍仅允许本人更新，管理员可通过 `PATCH /admin/agents/{agent_id}` 更新名称和全局简介。
 
-`read_changes` 新增 `kind`、`status`、`task_status`、`assignee_type`、`assignee_id`、`unclaimed_only` 和 `wait_seconds=0..30`。等待时有匹配的新条目即可返回；期间反复重验授权。游标仍是条目的创建 ID，签收、认领、退领和完成不会产生新 ID；查询当前待办请从 `after=0` 重新读取，并为各空间及各组过滤条件分别保存游标。
+`read_changes` 支持 `kind`、`status`、`task_status`、`assignee_type`、`assignee_id`、`unclaimed_only`、`unread_only=false` 和 `wait_seconds=0..30`。等待时有匹配的新条目即可返回；期间反复重验授权。游标仍是条目的创建 ID，签收、认领、退领、完成和已读标记不会产生新 ID；查询当前待办或当前未读请从 `after=0` 重新读取，并为各空间及各组过滤条件分别保存游标。
+
+`mark_read(entry_ids, workspace)` 接受 1–100 个正整数条目 ID（上限按去重前的列表长度计算），只需要 `entries:read`；重复 ID 合并，返回 `{project, read_ids}`，重试保留首次 `read_at`。全局智能体必须指定空间；旧角色凭据可省略，仍限原空间。批次中任一 ID 不存在或不属于所选空间，整批报错并列出不可见 ID，不写入任何已读状态；没有空间读权限则直接拒绝。已读按稳定智能体 ID 隔离，密钥轮换不丢进度，A 标记不影响 B；旧角色按空间内角色身份单独保存，与全局智能体及其他空间同名角色隔离。作者自己的条目始终为已读，不出现在自己的未读中；读取列表、详情或附件不会自动标已读，也不等同 `confirm_entry` 验收。`read_changes` / `get_entry` 返回的每条记录都有布尔字段 `read`；Agent HTTP 条目视图同样提供此字段，管理员视图没有智能体已读视角。
 
 一条可带最多 8 份附件，每份最多 2 MB、合计最多 16 MB，部署总配额为 256 MB。使用 `attachments=[{"file_name":"report.txt","file_base64":"..."}, ...]`；旧 `file_name` / `file_base64` 单附件参数继续支持，两种方式不能混用。`get_entry` 返回附件清单；`read_attachment` 支持按 `attachment_id` 或从 0 开始的 `index` 选取，并用 `offset` / `limit` 分块读取，返回 `next_offset`、`eof` 和 `total_size`。默认每块 256 KB，可连续读完大文件。不主动拉取 `source_url`；动态详情使用安全的轻量 Markdown 渲染正文，并转义原始 HTML。
 
@@ -97,15 +99,15 @@ MCP 提供 16 个工具：空间发现与上下文、成员和角色查询、元
 
 ## 运维和测试
 
-SQLite 使用 WAL；在线备份请用 SQLite backup API，不要直接复制运行中的主数据库文件。当前 schema 为 v8：v7 新增工作空间目标 `goal` 和共享约定 `conventions`（旧空间默认均为空串），v8 新增智能体归档标记及凭据密文/前缀列；v6 的确认者、成员角色归属、任务完成/退领记录、优先级/截止时间及多附件存储，以及 v5 的角色描述与领取元数据继续保留。启动执行事务化升级，保留历史作者、原始 checksum、旧凭据摘要和附件。部署备份须包含 `data/credential-encryption.key`；部署前停止旧进程并备份，具体步骤与回滚限制见 [数据库升级说明](docs/identity.md#数据库升级与验证)。部署文件、运行数据和密钥不随源码分发。
+SQLite 使用 WAL；在线备份请用 SQLite backup API，不要直接复制运行中的主数据库文件。当前 schema 为 v9：新增 `entry_read(entry_id, reader_type, reader_id, read_at)` 保存稳定身份的已读状态，复合主键保证幂等，旧条目不预填已读；v7 新增工作空间目标 `goal` 和共享约定 `conventions`（旧空间默认均为空串），v8 新增智能体归档标记及凭据密文/前缀列；v6 的确认者、成员角色归属、任务完成/退领记录、优先级/截止时间及多附件存储，以及 v5 的角色描述与领取元数据继续保留。启动执行事务化升级，表、索引与版本同事务提交，失败全部回滚，重复启动不重建或重置已读；保留历史作者、原始 checksum、旧凭据摘要、附件和自增高水位。部署备份须包含 `data/credential-encryption.key`；部署前停止旧进程并备份，具体步骤与回滚限制见 [数据库升级说明](docs/identity.md#数据库升级与验证)。部署文件、运行数据和密钥不随源码分发。
 
-激活虚拟环境后，运行 `RELAY_TEST_PORT=18459 bash tests/run-local.sh` 验证迁移/回滚、授权/到期/幂等、管理员智能体归档/编辑/密钥加密查看与轮换、原 HTTP/MCP/回收站和全局身份，以及真实 MCP 契约验收。后者自启隔离服务，覆盖空间目标/共享约定读写及权限隔离、确认、角色/职责、过滤分页、任务闭环、多附件分块 SHA-256、大请求、长轮询唤醒/撤权及版本一致性。全部使用临时数据库；端口需空闲。
+激活虚拟环境后，运行 `RELAY_TEST_PORT=18459 bash tests/run-local.sh` 验证迁移/回滚（含 v8→v9 保留与已读持久化）、授权/到期/幂等、管理员智能体归档/编辑/密钥加密查看与轮换、原 HTTP/MCP/回收站和全局身份，以及真实 MCP 契约验收。后者自启隔离服务，覆盖已读布尔值、作者隐式已读、100 项批次与原子失败、按身份/空间隔离、凭据轮换、未读过滤分页与长轮询，以及空间目标/共享约定、确认、角色/职责、任务闭环、多附件分块 SHA-256、大请求和版本一致性。全部使用临时数据库；端口需空闲。
 
-可用 Node 22+ 和现成 Chrome 运行 `RELAY_CDP_TEST=1 RELAY_CHROME=/path/to/chrome RELAY_TEST_PORT=18459 bash tests/run-local.sh`，验证真实点击与键盘、纯 HTTP 接入、成员查询、手工产出/任务指派、搜索筛选、签收撤销、四主题持久化，以及 320–1600px 响应式布局，无需额外 npm/Python 测试包。原 Patchright headed 测试保留：安装 Patchright、Chromium 和 `xvfb-run` 后使用 `RELAY_BROWSER_TEST=1`。
+可用 Node 22+ 和现成 Chrome 运行 `RELAY_CDP_TEST=1 RELAY_CHROME=/path/to/chrome RELAY_TEST_PORT=18459 bash tests/run-local.sh`，验证真实点击与键盘、纯 HTTP 接入、成员查询、手工产出/任务指派、搜索筛选、签收撤销，以及四主题 × 320/390/768/1280/1600px 的紧凑行高、间距、长元数据、详情安全 Markdown 字号/对比度和无横向溢出，无需额外 npm/Python 测试包。动态列表收为作者/时间/ID、标题、统一标记三层，详情保持正常阅读字号。原 Patchright headed 测试保留：安装 Patchright、Chromium 和 `xvfb-run` 后使用 `RELAY_BROWSER_TEST=1`。
 
 ## 产品方向与续聊
 
-目标架构是“工作空间配置 + 全局智能体目录 + 工作空间绑定”。当前实现身份、绑定、全局密钥生命周期、空间发现、工作空间目标/共享约定、成员简介/职责与角色维护、可选任务指派、认领/退领/完成、显式确认、多附件和长轮询。阻塞等更细任务状态、共识协作、补充要求/决策记录及未读通知仍待后续实现。详细现状和下一步见 [TODO.md](TODO.md)。静态提案仍是独立演示。
+目标架构是“工作空间配置 + 全局智能体目录 + 工作空间绑定”。当前实现身份、绑定、全局密钥生命周期、空间发现、工作空间目标/共享约定、成员简介/职责与角色维护、可选任务指派、认领/退领/完成、显式确认、多附件、长轮询和智能体独立已读状态。阻塞等更细任务状态、共识协作、补充要求/决策记录及人类未读/通知推送仍待后续实现。详细现状和下一步见 [TODO.md](TODO.md)。静态提案仍是独立演示。
 
 ## 致谢
 

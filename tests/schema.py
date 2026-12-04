@@ -145,6 +145,19 @@ def create_v6(c: sqlite3.Connection) -> None:
         c.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (sequence, table))
 
 
+def create_v8(c: sqlite3.Connection) -> None:
+    """Build rich v8 history, including workspace context and credential metadata."""
+    create_v6(c)
+    for migration in relay_schema.MIGRATIONS[6:8]:
+        migration(c)
+    c.execute('PRAGMA user_version=8')
+    c.execute("UPDATE project SET goal='目标：核验证据\n保留历史',conventions='使用稳定智能体 ID' WHERE slug='alpha'")
+    c.execute("UPDATE project SET goal='归档目标',conventions='历史约定' WHERE slug='beta'")
+    c.execute("UPDATE agent SET archived_at='2025-03-04T05:06:07+00:00' WHERE id='b'")
+    c.execute("""UPDATE agent_credential SET encrypted_token='v8-encrypted-token',token_prefix='rly_v8'
+        WHERE id='global-active'""")
+
+
 def rows_as_dicts(c: sqlite3.Connection, table: str) -> list[dict]:
     return [dict(row) for row in c.execute(f'SELECT * FROM {table} ORDER BY rowid')]
 
@@ -183,7 +196,8 @@ class SchemaMigrationTests(unittest.TestCase):
                   expected_archived: bool = False) -> None:
         self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0], relay_schema.SCHEMA_VERSION)
         self.assertTrue({'project', 'role', 'credential', 'entry', 'agent',
-                         'agent_credential', 'project_agent', 'identity_event'} <= table_names(c))
+                         'agent_credential', 'project_agent', 'identity_event', 'entry_read'} <= table_names(c))
+        self.assertEqual(c.execute('SELECT count(*) FROM entry_read').fetchone()[0], 0)
         if expected is not None:
             for table in ('project', 'role', 'credential'):
                 self.assertEqual(rows_as_dicts(c, table), with_claim_defaults(table, expected[table]), table)
@@ -683,6 +697,151 @@ class SchemaMigrationTests(unittest.TestCase):
             conn.execute("UPDATE entry SET body='injected' WHERE id=7")
 
         self.assert_v7_failure_rolls_back_and_retry_succeeds(fail_after_context, after_version_update=True)
+
+    def assert_v9_upgrade_preserved(self, c: sqlite3.Connection, before: dict) -> None:
+        after = database_snapshot(c)
+        self.assertEqual(after['version'], 9)
+        self.assertEqual(after['data'], {**before['data'], 'entry_read': []})
+        self.assertEqual(after['sequences'], before['sequences'])
+        self.assertEqual([row for row in after['schema'] if row[2] != 'entry_read'], before['schema'])
+        self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
+
+    def test_v8_to_v9_preserves_all_history_schema_and_sequences(self) -> None:
+        with tempfile.TemporaryDirectory(prefix='relay-schema-v8-reads-') as tmp:
+            c = connect(Path(tmp) / 'v8.sqlite')
+            create_v8(c)
+            before = database_snapshot(c)
+            self.assertEqual(before['version'], 8)
+            self.assertNotIn('entry_read', before['data'])
+            self.assertEqual(len(relay_schema.MIGRATIONS), 9)
+            self.assertEqual(relay_schema.SCHEMA_VERSION, 9)
+
+            relay_schema.migrate(c)
+            self.assert_v9_upgrade_preserved(c, before)
+            self.assertEqual([(row['name'], row['type'], row['notnull'], row['pk'])
+                              for row in c.execute('PRAGMA table_info(entry_read)')], [
+                ('entry_id', 'INTEGER', 1, 1), ('reader_type', 'TEXT', 1, 2),
+                ('reader_id', 'TEXT', 1, 3), ('read_at', 'TEXT', 1, 0),
+            ])
+            self.assertEqual([(row['table'], row['from'], row['to'])
+                              for row in c.execute('PRAGMA foreign_key_list(entry_read)')],
+                             [('entry', 'entry_id', 'id')])
+            self.assertEqual([row['name'] for row in c.execute('PRAGMA index_info(entry_read_reader)')],
+                             ['reader_type', 'reader_id', 'entry_id'])
+            c.execute('''INSERT INTO entry(project,role,job,run_id,status,title,body,inputs,checksum,created_at)
+                VALUES('alpha','scout','after-v9','new','result','New','','[]',?,'now')''', ('e' * 64,))
+            self.assertEqual(c.execute('SELECT last_insert_rowid()').fetchone()[0], 1201)
+            c.close()
+
+    def test_entry_read_constraints_and_reader_identity_namespaces(self) -> None:
+        with tempfile.TemporaryDirectory(prefix='relay-schema-read-constraints-') as tmp:
+            c = connect(Path(tmp) / 'reads.sqlite')
+            create_v8(c)
+            relay_schema.migrate(c)
+            c.execute("INSERT INTO role(project,slug,name,write_access) VALUES('alpha','a','Same ID as agent',1)")
+            statement = 'INSERT INTO entry_read(entry_id,reader_type,reader_id,read_at) VALUES(?,?,?,?)'
+            expected = [
+                (7, 'agent', 'a', '2026-03-01T01:02:03+00:00'),
+                (7, 'agent', 'b', '2026-03-01T01:02:04+00:00'),
+                (7, 'role', 'a', '2026-03-01T01:02:05+00:00'),
+                (7, 'role', 'scout', '2026-03-01T01:02:06+00:00'),
+                (8, 'agent', 'a', '2026-03-01T01:02:07+00:00'),
+                (18, 'role', 'scout', '2026-03-01T01:02:08+00:00'),
+            ]
+            c.executemany(statement, expected)
+            for values, error in [
+                ((7, 'agent', 'a', 'later'), 'UNIQUE'),
+                ((7, 'admin', 'a', 'now'), 'CHECK'),
+                ((7, '', 'a', 'now'), 'CHECK'),
+                ((None, 'agent', 'a', 'now'), 'NOT NULL'),
+                ((7, None, 'a', 'now'), 'NOT NULL'),
+                ((7, 'agent', None, 'now'), 'NOT NULL'),
+                ((7, 'agent', 'a', None), 'NOT NULL'),
+                ((999999, 'agent', 'a', 'now'), 'FOREIGN KEY'),
+            ]:
+                with self.subTest(values=values), self.assertRaisesRegex(sqlite3.IntegrityError, error):
+                    c.execute(statement, values)
+            self.assertEqual([tuple(row) for row in c.execute('SELECT * FROM entry_read ORDER BY rowid')], expected)
+            with self.assertRaisesRegex(sqlite3.IntegrityError, 'FOREIGN KEY'):
+                c.execute('DELETE FROM entry WHERE id=18')
+            self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
+            c.close()
+
+    def test_entry_read_reinitialization_preserves_records_and_timestamps(self) -> None:
+        with tempfile.TemporaryDirectory(prefix='relay-schema-read-persistence-') as tmp:
+            path = Path(tmp) / 'reads.sqlite'
+            c = connect(path)
+            create_v8(c)
+            relay_schema.migrate(c)
+            c.executemany('INSERT INTO entry_read(entry_id,reader_type,reader_id,read_at) VALUES(?,?,?,?)', [
+                (7, 'agent', 'a', '2026-03-01T01:02:03.123456+00:00'),
+                (7, 'role', 'scout', '2026-03-01T09:02:03+08:00'),
+                (18, 'role', 'scout', '2026-03-01T01:02:04+00:00'),
+                (1001, 'agent', 'b', '2026-03-01T01:02:05+00:00'),
+            ])
+            expected = database_snapshot(c)
+            for _ in range(2):
+                relay_schema.migrate(c)
+                self.assertEqual(database_snapshot(c), expected)
+            c.close()
+
+            c = connect(path)
+            self.assertEqual(database_snapshot(c), expected)
+            relay_schema.migrate(c)
+            self.assertEqual(database_snapshot(c), expected)
+            self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
+            c.close()
+
+    def assert_v9_failure_rolls_back_and_retry_succeeds(self, failing_statement: str) -> None:
+        with tempfile.TemporaryDirectory(prefix='relay-schema-v9-rollback-') as tmp:
+            path = Path(tmp) / 'v8.sqlite'
+            c = connect(path)
+            create_v8(c)
+            before = database_snapshot(c)
+
+            def execute(statement, *args):
+                result = c.execute(statement, *args)
+                if statement.startswith(failing_statement):
+                    self.assertIn('entry_read', table_names(c))
+                    index_names = {row['name'] for row in c.execute('PRAGMA index_list(entry_read)')}
+                    if failing_statement.startswith('CREATE TABLE'):
+                        self.assertNotIn('entry_read_reader', index_names)
+                    else:
+                        self.assertIn('entry_read_reader', index_names)
+                    self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],
+                                     9 if failing_statement.startswith('PRAGMA') else 8)
+                    c.execute("INSERT INTO entry_read VALUES(7,'agent','a','injected')")
+                    c.execute("UPDATE entry SET body='injected' WHERE id=7")
+                    c.execute("UPDATE agent_credential SET encrypted_token='injected' WHERE id='global-active'")
+                    c.execute("UPDATE sqlite_sequence SET seq=9999 WHERE name='entry'")
+                    raise RuntimeError('injected entry read migration failure')
+                return result
+
+            failing_connection = mock.Mock(wraps=c)
+            failing_connection.execute.side_effect = execute
+            with self.assertRaisesRegex(RuntimeError, 'injected entry read migration failure'):
+                relay_schema.migrate(failing_connection)
+            self.assertFalse(c.in_transaction)
+            self.assertEqual(database_snapshot(c), before)
+            self.assertNotIn('entry_read', table_names(c))
+            c.close()
+
+            c = connect(path)
+            self.assertEqual(database_snapshot(c), before)
+            relay_schema.migrate(c)
+            self.assert_v9_upgrade_preserved(c, before)
+            after = database_snapshot(c)
+            relay_schema.migrate(c)
+            self.assertEqual(database_snapshot(c), after)
+            c.close()
+
+    def test_v9_failure_after_table_or_index_creation_rolls_back_and_retry_succeeds(self) -> None:
+        for statement in ('CREATE TABLE entry_read(', 'CREATE INDEX entry_read_reader '):
+            with self.subTest(statement=statement):
+                self.assert_v9_failure_rolls_back_and_retry_succeeds(statement)
+
+    def test_v9_failure_after_version_update_rolls_back_and_retry_succeeds(self) -> None:
+        self.assert_v9_failure_rolls_back_and_retry_succeeds('PRAGMA user_version=9')
 
     def test_concurrent_initialization_is_serialized(self) -> None:
         with tempfile.TemporaryDirectory(prefix='relay-schema-concurrent-') as tmp:

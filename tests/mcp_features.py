@@ -35,7 +35,7 @@ ALL = WRITE + ['attachments:read', 'attachments:write']
 TOOLS = {
     'list_workspaces', 'project_info', 'list_members', 'list_roles', 'define_role',
     'set_member_role', 'update_member', 'update_workspace', 'publish_result',
-    'read_changes', 'get_entry', 'read_attachment', 'confirm_entry',
+    'read_changes', 'get_entry', 'mark_read', 'read_attachment', 'confirm_entry',
     'claim_task', 'release_task', 'complete_task',
 }
 IMMUTABLE = {
@@ -251,8 +251,16 @@ class MCPFeatureTests(unittest.IsolatedAsyncioTestCase):
             tools = {tool.name: tool for tool in (await session.list_tools()).tools}
             self.assertTrue(TOOLS <= tools.keys(), TOOLS - tools.keys())
             self.assertTrue({'kind', 'status', 'task_status', 'assignee_id', 'assignee_type',
-                             'unclaimed_only', 'wait_seconds', 'after', 'limit', 'exclude_own',
+                             'unclaimed_only', 'unread_only', 'wait_seconds', 'after', 'limit', 'exclude_own',
                              'workspace'} <= tools['read_changes'].inputSchema['properties'].keys())
+            unread = tools['read_changes'].inputSchema['properties']['unread_only']
+            self.assertEqual((unread['type'], unread['default']), ('boolean', False))
+            mark_schema = tools['mark_read'].inputSchema
+            self.assertEqual(set(mark_schema['properties']), {'entry_ids', 'workspace'})
+            self.assertIn('entry_ids', mark_schema['required'])
+            batch = mark_schema['properties']['entry_ids']
+            self.assertEqual((batch['type'], batch['minItems'], batch['maxItems']), ('array', 1, 100))
+            self.assertEqual(batch['items']['type'], 'integer')
             self.assertIn('attachments', tools['publish_result'].inputSchema['properties'])
             self.assertTrue({'attachment_id', 'index', 'offset', 'limit'} <=
                             tools['read_attachment'].inputSchema['properties'].keys())
@@ -829,7 +837,7 @@ class MCPFeatureTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual({option.get('type') for option in properties[field]['anyOf']},
                                      {'string', 'null'})
                 context = await self.call('project_info', token=token, url_only=url_only)
-                self.assertEqual(context['schema_version'], 8)
+                self.assertEqual(context['schema_version'], 9)
                 self.assertEqual(context['project'], expected)
         for token in (self.reader_token, self.role_keys['reader']['token']):
             self.assertEqual((await self.call('project_info', token=token))['project'], expected)
@@ -980,6 +988,231 @@ class MCPFeatureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call('project_info'))['project'], expected)
         admin_project = (await self.req(self.p))['project']
         self.assertEqual({field: admin_project[field] for field in expected}, expected)
+
+
+    def read_records(self):
+        """Inspect only this case's workspace to prove identity isolation and atomicity."""
+        with sqlite3.connect(self.db.as_uri() + '?mode=ro', uri=True) as connection:
+            return connection.execute('''SELECT r.entry_id,r.reader_type,r.reader_id,r.read_at
+                FROM entry_read r JOIN entry e ON e.id=r.entry_id
+                WHERE e.project IN (?,?) ORDER BY r.entry_id,r.reader_type,r.reader_id''',
+                                      (self.workspace, self.other_workspace)).fetchall()
+
+    @protocol_case
+    async def test_27_read_booleans_implicit_authors_and_fetching_has_no_side_effects(self):
+        own, own_payload = await self.publish()
+        other, _ = await self.publish(token=self.worker_token)
+        before = {item: self.snapshot(item) for item in (own, other)}
+        for token, expected in ((self.token, {own: True, other: False}),
+                                (self.worker_token, {own: False, other: True}),
+                                (self.reader_token, {own: False, other: False})):
+            default = await self.call('read_changes', token=token)
+            explicit = await self.call('read_changes', {'unread_only': False}, token=token)
+            self.assertEqual(default, explicit)
+            self.assertEqual({row['id']: row['read'] for row in default['items']}, expected)
+            self.assertTrue(all(type(row['read']) is bool for row in default['items']))
+            for item, read in expected.items():
+                self.assertIs((await self.detail(item, token=token))['read'], read)
+            unread = await self.call('read_changes', {'unread_only': True}, token=token)
+            self.assertEqual([row['id'] for row in unread['items']],
+                             [item for item, read in expected.items() if not read])
+            self.assertTrue(all(row['read'] is False for row in unread['items']))
+        self.assertEqual(self.read_records(), [])
+        self.assertEqual(await self.call('mark_read', {'entry_ids': [other]}, token=self.reader_token),
+                         {'project': self.workspace, 'read_ids': [other]})
+        self.assertIs((await self.detail(other, token=self.reader_token))['read'], True)
+        self.assertIs((await self.detail(other))['read'], False)
+        self.assertEqual(await self.call('publish_result', own_payload), {'id': own, 'duplicate': True})
+        for item in before:
+            self.assertEqual(self.snapshot(item), before[item])
+
+    @protocol_case
+    async def test_28_mark_read_isolated_idempotent_and_stable_across_key_rotation(self):
+        first, _ = await self.publish(token=self.worker_token)
+        second, _ = await self.publish(token=self.worker_token)
+        own, _ = await self.publish()
+        result = await self.call('mark_read', {'entry_ids': [second, first, second, own]})
+        self.assertEqual(result, {'project': self.workspace, 'read_ids': [second, first, own]})
+        records = self.read_records()
+        self.assertEqual(len(records), 3)
+        self.assertTrue(all(row[1:3] == ('agent', self.writer['id']) for row in records))
+        self.assertTrue(all(row[3] for row in records))
+        await asyncio.sleep(1.05)
+        await self.call('mark_read', {'entry_ids': [first, second, own]})
+        self.assertEqual(self.read_records(), records, 'retry must retain the first read_at')
+        rotated = await self.req('/admin/agents/' + self.writer['id'] + '/key', 'POST', {}, 201)
+        await self.call('mark_read', {'entry_ids': [first, second, own]}, token=rotated['token'])
+        self.assertEqual(self.read_records(), records, 'read state belongs to identity, not credential')
+        self.assertEqual((await self.call('read_changes', {'unread_only': True}, token=rotated['token']))['items'], [])
+        self.assertIs((await self.detail(first, token=rotated['token']))['read'], True)
+        self.assertIs((await self.detail(own, token=rotated['token']))['read'], True)
+        self.assertIs((await self.detail(first, token=self.reader_token))['read'], False)
+        self.assertIs((await self.detail(own, token=self.worker_token))['read'], False)
+
+    @protocol_case
+    async def test_29_mark_read_invalid_batches_and_missing_or_foreign_ids_are_atomic(self):
+        item, _ = await self.publish(token=self.worker_token)
+        foreign, _ = await self.publish(workspace=self.other_workspace)
+        before = self.snapshot(item)
+        invalid = (None, [], 1, '1', {}, [0], [-1], [2**53], [True], [1.5], [str(item)],
+                   [item] * 101, [item, 9_999_999], [item, foreign])
+        for batch in invalid:
+            with self.subTest(batch=batch):
+                denied = await self.call('mark_read', {'entry_ids': batch}, error=True)
+                if batch in ([item, 9_999_999], [item, foreign]):
+                    message = denied.model_dump_json()
+                    self.assertIn('entries not found in this workspace', message)
+                    self.assertIn('no entries marked read', message)
+                    self.assertIn(str(batch[-1]), message)
+                self.assertEqual(self.read_records(), [])
+                self.assertEqual(self.snapshot(item), before)
+        session = await self.session()
+        for arguments in ({'workspace': self.workspace}, {'entry_ids': [item]},
+                          {'entry_ids': [item], 'workspace': None}):
+            self.assertTrue((await session.call_tool('mark_read', arguments)).isError)
+            self.assertEqual(self.read_records(), [])
+        attempt = await session.call_tool('mark_read', {
+            'entry_ids': [item], 'workspace': self.workspace,
+            'agent_id': self.reader['id'], 'reader_type': 'role', 'reader_id': 'reader',
+        })
+        if not attempt.isError:
+            self.assertEqual({row[1:3] for row in self.read_records()}, {('agent', self.writer['id'])})
+        self.assertIs((await self.detail(item, token=self.reader_token))['read'], False)
+
+    @protocol_case
+    async def test_30_mark_read_accepts_100_distinct_ids_and_concurrent_retries(self):
+        # Exercise the public limit with actual distinct entries, not duplicate IDs.
+        await self.session(self.worker_token)
+        slots = asyncio.Semaphore(8)
+        async def publish_one(index):
+            async with slots:
+                item, _ = await self.publish(token=self.worker_token, title=f'Batch evidence {index}')
+                return item
+        ids = sorted(await asyncio.gather(*(publish_one(index) for index in range(100))))
+        await self.call('mark_read', {'entry_ids': ids + [ids[0]]}, error=True)
+        self.assertEqual(self.read_records(), [])
+        result = await self.call('mark_read', {'entry_ids': ids}, token=self.reader_token)
+        self.assertEqual(result['read_ids'], ids)
+        records = self.read_records()
+        self.assertEqual(len(records), 100)
+        await asyncio.gather(*(self.call('mark_read', {'entry_ids': ids}, token=self.reader_token)
+                               for _ in range(4)))
+        self.assertEqual(self.read_records(), records)
+        page = await self.call('read_changes', {'unread_only': True}, token=self.reader_token)
+        self.assertEqual((page['items'], page['next_after'], page['has_more']), ([], 0, False))
+        self.assertIs((await self.detail(ids[-1], token=self.reader_token))['read'], True)
+        self.assertIs((await self.detail(ids[-1]))['read'], False)
+
+    @protocol_case
+    async def test_31_unread_filter_runs_before_pagination_and_combines_with_existing_filters(self):
+        specifications = [
+            ('output', 'result', False, True, None),
+            ('task', 'needs_review', False, True, 'role'),
+            ('output', 'result', True, False, None),
+            ('task', 'needs_review', False, False, 'role'),
+            ('output', 'failed', False, False, None),
+            ('task', 'needs_review', True, False, 'role'),
+            ('output', 'result', False, False, None),
+            ('task', 'result', False, True, None),
+            ('task', 'needs_review', False, False, 'role'),
+        ]
+        known = []
+        for kind, status, own, marked, assignee_type in specifications:
+            item, _ = await self.publish(token=self.token if own else self.worker_token,
+                                          kind=kind, status=status, assignee_type=assignee_type,
+                                          assignee_id='writer' if assignee_type else None)
+            known.append(dict(id=item, kind=kind, status=status, own=own, marked=marked,
+                              assignee_type=assignee_type, assignee_id='writer' if assignee_type else None))
+        await self.call('mark_read', {'entry_ids': [row['id'] for row in known if row['marked']]})
+        queries = ({}, {'exclude_own': True}, {'kind': 'output'}, {'status': 'result'},
+                   {'kind': 'task', 'status': 'needs_review', 'unclaimed_only': True,
+                    'task_status': 'open', 'assignee_type': 'role', 'assignee_id': 'writer'})
+        for query in queries:
+            expected = [row['id'] for row in known if not row['own'] and not row['marked'] and
+                        all(row[key] == value for key, value in query.items()
+                            if key not in ('exclude_own', 'unclaimed_only', 'task_status'))]
+            self.assertEqual(await self.filtered({'unread_only': True, **query}, limit=1), expected)
+        first = await self.call('read_changes', {'unread_only': True, 'limit': 1})
+        self.assertEqual([row['id'] for row in first['items']], [known[3]['id']])
+        self.assertIs(first['items'][0]['read'], False)
+        self.assertTrue(first['has_more'])
+        await self.call('mark_read', {'entry_ids': [known[3]['id']]})
+        rest = await self.call('read_changes', {'unread_only': True, 'after': first['next_after']})
+        self.assertEqual([row['id'] for row in rest['items']], [known[i]['id'] for i in (4, 6, 8)])
+        self.assertTrue(all(row['read'] is False for row in rest['items']))
+        empty = await self.call('read_changes', {'unread_only': True, 'after': known[-1]['id']})
+        self.assertEqual((empty['items'], empty['next_after'], empty['has_more']), ([], known[-1]['id'], False))
+
+    @protocol_case
+    async def test_32_read_state_obeys_workspace_permissions_and_rechecks_existing_sessions(self):
+        item, _ = await self.publish()
+        foreign, _ = await self.publish(workspace=self.other_workspace)
+        for token, workspace, ids in (
+            (self.worker_token, self.other_workspace, [foreign]),
+            (self.role_keys['writer']['token'], self.other_workspace, [foreign]),
+            (self.token, self.workspace, [item, foreign]),
+            (self.token, self.other_workspace, [item]),
+        ):
+            await self.call('mark_read', {'entry_ids': ids}, token=token, workspace=workspace, error=True)
+            self.assertEqual(self.read_records(), [])
+        await self.call('mark_read', {'entry_ids': [item]}, token=self.worker_token)
+        records = self.read_records()
+        for change in ('no-permissions', 'revoked'):
+            if change == 'no-permissions':
+                await self.req(self.p + '/agents/' + self.worker['id'], 'PUT', {'permissions': []})
+            else:
+                await self.req(self.p + '/agents/' + self.worker['id'], 'DELETE')
+            for tool, arguments in (('mark_read', {'entry_ids': [item]}), ('get_entry', {'id': item}),
+                                    ('read_changes', {'unread_only': True})):
+                await self.call(tool, arguments, token=self.worker_token, error=True)
+                self.assertEqual(self.read_records(), records)
+            await self.req(self.p + '/agents/' + self.worker['id'], 'PUT', {'permissions': READ})
+            self.assertIs((await self.detail(item, token=self.worker_token))['read'], True)
+            await self.call('mark_read', {'entry_ids': [item]}, token=self.worker_token)
+            self.assertEqual(self.read_records(), records)
+        self.assertIs((await self.detail(foreign, workspace=self.other_workspace))['read'], True)
+        self.assertIs((await self.detail(item, token=self.reader_token))['read'], False)
+
+    @protocol_case
+    async def test_33_legacy_roles_keep_stable_reads_without_conflating_agent_memberships(self):
+        legacy_token = self.role_keys['writer']['token']
+        item, _ = await self.publish(token=legacy_token)
+        other, _ = await self.publish(token=self.role_keys['other']['token'])
+        await self.call('set_member_role', {'member_id': self.writer['id'], 'role_slug': 'writer'})
+        self.assertIs((await self.detail(item, token=legacy_token, url_only=True))['read'], True)
+        self.assertIs((await self.detail(item))['read'], False, 'role membership is not authorship')
+        await self.call('mark_read', {'entry_ids': [other]}, token=legacy_token, url_only=True)
+        self.assertIs((await self.detail(other, token=legacy_token))['read'], True)
+        self.assertIs((await self.detail(other))['read'], False)
+        replacement = await self.req(self.p + '/keys', 'POST', {'role': 'writer'}, 201)
+        self.assertEqual((await self.call('read_changes', {'unread_only': True}, token=replacement['token']))['items'], [])
+        await self.req(self.q + '/roles', 'POST', {'slug': 'writer', 'name': 'Same slug', 'write_access': True}, 201)
+        foreign_key = await self.req(self.q + '/keys', 'POST', {'role': 'writer'}, 201)
+        foreign, _ = await self.publish(token=self.token, workspace=self.other_workspace)
+        self.assertIs((await self.detail(foreign, token=foreign_key['token'], workspace=self.other_workspace))['read'], False)
+        await self.call('mark_read', {'entry_ids': [foreign]}, token=foreign_key['token'], workspace=self.other_workspace)
+        self.assertIs((await self.detail(foreign, token=foreign_key['token'], workspace=self.other_workspace))['read'], True)
+        await self.call('mark_read', {'entry_ids': [foreign]}, token=replacement['token'], error=True)
+        self.assertEqual({row[1:3] for row in self.read_records()}, {('role', 'writer')})
+
+    @protocol_case
+    async def test_34_unread_long_poll_ignores_self_publications_and_wakes_on_another_author(self):
+        baseline, _ = await self.publish(token=self.worker_token)
+        await self.call('mark_read', {'entry_ids': [baseline]})
+        waiting = self.start(self.call('read_changes', {'unread_only': True, 'wait_seconds': 6}))
+        await asyncio.sleep(0.2)
+        self.assertFalse(waiting.done())
+        own, _ = await self.publish()
+        await asyncio.sleep(0.2)
+        self.assertFalse(waiting.done(), 'own entries must never wake an unread-only poll')
+        item, _ = await self.publish(token=self.worker_token)
+        page = await asyncio.wait_for(waiting, timeout=1.5)
+        self.assertEqual([row['id'] for row in page['items']], [item])
+        self.assertIs(page['items'][0]['read'], False)
+        await self.call('mark_read', {'entry_ids': [item]})
+        self.assertEqual((await self.call('read_changes', {'unread_only': True}))['items'], [])
+        self.assertIs((await self.detail(own))['read'], True)
+        self.assertIs((await self.detail(item))['read'], True)
 
 
 if __name__ == '__main__':

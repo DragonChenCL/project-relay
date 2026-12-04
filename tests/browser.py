@@ -91,8 +91,11 @@ def main():
                 expect(page.locator('#refresh')).to_be_enabled()
                 expect(page.locator('#workspace')).not_to_have_attribute('aria-busy', 'true')
 
+            def entry_title(title):
+                return page.locator('.entry-title').filter(has_text=re.compile('^' + re.escape(title) + '$'))
+
             def feed_row(title):
-                return page.locator('.feed-row').filter(has=page.get_by_role('button', name=title, exact=True))
+                return page.locator('.feed-row').filter(has=entry_title(title))
 
             def claim_detail(entry, claimant):
                 assert entry['claimed_at'], 'Claim has a persisted timestamp'
@@ -113,7 +116,7 @@ def main():
                 form.locator('button[type="submit"]').click()
 
             def open_entry(title):
-                page.locator('#workspace').get_by_role('button', name=title, exact=True).click()
+                entry_title(title).click()
                 expect(page.locator('#detail.entry-drawer')).to_be_visible()
                 expect(page.locator('#details h2')).to_have_text(title)
 
@@ -218,8 +221,9 @@ def main():
             page.locator('#refresh[aria-label="刷新工作台"]').click()
             expect(page.locator('.feed-row')).to_have_count(1)
             open_entry(title)
-            expect(page.locator('#details pre')).to_have_text(content)
-            expect(page.locator('#details pre em')).to_have_count(0)
+            for line in content.splitlines():
+                expect(page.locator('#details .markdown-body')).to_contain_text(line)
+            expect(page.locator('#details .markdown-body em')).to_have_count(0)
             expect(page.get_by_role('link', name='打开原始来源')).to_have_attribute('rel', 'noopener noreferrer')
             page.locator('#details').get_by_role('button', name='确认签收此交班').click()
             expect(page.locator('#details').get_by_role('button', name='撤销签收')).to_be_visible()

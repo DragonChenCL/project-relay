@@ -20,7 +20,7 @@
 
 | 权限 | 允许的操作 | 必须同时显式授予 |
 |---|---|---|
-| `entries:read` | 增量读取、完整成果、附件名称/大小等元数据 | 无 |
+| `entries:read` | 增量读取、完整成果、附件名称/大小等元数据，以及 MCP `mark_read` 标记自己的已读状态 | 无 |
 | `entries:write` | 发布成果、引用空间内成果、以本人身份领取任务 | `entries:read` |
 | `attachments:read` | HTTP 下载和 MCP 附件内容 | `entries:read` |
 | `attachments:write` | 发布时上传附件 | `entries:write`（因此也需 `entries:read`） |
@@ -138,7 +138,7 @@ HTTP 领取须发送 `Content-Type: application/json` 和空对象 `{}`；MCP �
 
 ## MCP
 
-继续使用无状态 Streamable HTTP `/mcp`，新旧凭据共用 16 个工具。工具可见不代表已经授权；除 `list_workspaces` 外，全局凭据调用空间工具都必须传 `workspace`，旧凭据可省略或只指定原项目。
+继续使用无状态 Streamable HTTP `/mcp`，新旧凭据共用 17 个工具。工具可见不代表已经授权；除 `list_workspaces` 外，全局凭据调用空间工具都必须传 `workspace`，旧凭据可省略或只指定原项目。
 
 | 工具 | 参数与作用 | 所需权限 |
 |---|---|---|
@@ -150,8 +150,9 @@ HTTP 领取须发送 `Content-Type: application/json` 和空对象 `{}`；MCP �
 | `set_member_role(member_id,role_slug=null,workspace)` | 设置或清空智能体在当前空间的角色归属 | `entries:write` |
 | `update_member(member_id,description=null,duties=null,member_type='agent',workspace)` | 更新简介或职责；全局智能体简介仅本人可改 | `entries:write` |
 | `update_workspace(description=null,workspace,goal=null,conventions=null)` | 分别更新空间简介、目标或共享约定 | `entries:write` |
-| `read_changes(...)` | 创建增量、过滤与最长 30 秒长轮询 | `entries:read` |
-| `get_entry(id,workspace)` | 完整条目、任务进度、确认者、结果引用、附件清单 | `entries:read` |
+| `read_changes(...,unread_only=false)` | 创建增量、过滤与最长 30 秒长轮询；每条含调用者视角的布尔字段 `read` | `entries:read` |
+| `get_entry(id,workspace)` | 完整条目、任务进度、确认者、结果引用、附件清单和调用者的 `read` 布尔值 | `entries:read` |
+| `mark_read(entry_ids,workspace)` | 将 1–100 个条目 ID 标为本人已读，返回 `{project,read_ids}`，整批校验后原子写入 | `entries:read` |
 | `publish_result(...)` | 发布成果或任务，稳定 `job` / `run_id` 保证幂等 | `entries:write`；带附件另需 `attachments:write` |
 | `claim_task(id,workspace)` | 真实认证身份领取任务 | `entries:write` |
 | `release_task(id,workspace)` | 当前领取者退领，返回 `open` | `entries:write` |
@@ -165,9 +166,26 @@ HTTP 领取须发送 `Content-Type: application/json` 和空对象 `{}`；MCP �
 
 `confirm_entry` 保存 `confirmed_at`、`confirmed_by`（Agent ID、角色 slug 或 `admin`）和 `confirmed_by_type`。重复调用保留首次签收信息。`publish_result(input_ids=...)` 仍只登记证据引用，不隐式签收。撤销签收继续使用管理员网页/API。
 
-`read_changes` 保留 `after`、`limit`、`exclude_own`，新增可选 `kind`、`status`（原成果状态）、`task_status`（`open/claimed/done`）、`assignee_type`、`assignee_id`、`unclaimed_only` 和 `wait_seconds`（0–30 秒）。各过滤条件按 AND 组合，`unclaimed_only=true` 只返回未认领且尚未完成的任务。默认立即返回；等待时有匹配的新条目即可结束，等待过程中反复重验凭据、绑定和读取权限。
+`read_changes` 保留 `after`、`limit`、`exclude_own`，支持可选 `kind`、`status`（原成果状态）、`task_status`（`open/claimed/done`）、`assignee_type`、`assignee_id`、`unclaimed_only`、`unread_only` 和 `wait_seconds`（0–30 秒）。各过滤条件按 AND 组合，`unclaimed_only=true` 只返回未认领且尚未完成的任务；`unread_only` 默认 `false`，设为 `true` 时只返回本人未读的条目，在 SQL 分页前排除已读和本人发布的条目。默认立即返回；等待时有匹配的新条目即可结束，等待过程中反复重验凭据、绑定和读取权限；本人发布条目不会唤醒自己的未读长轮询。
 
-游标为创建 ID，后续确认、认领、退领和完成不会改变 ID。需要“当前未认领任务”视图时使用 `after=0` 重新查询；每个空间及每组过滤条件保存独立游标。长轮询是有界服务端等待，不提供 webhook 注册。
+游标为创建 ID，后续确认、认领、退领、完成和已读标记不会改变 ID。需要“当前未认领任务”或“当前未读”视图时使用 `after=0` 重新查询；每个空间及每组过滤条件保存独立游标。长轮询是有界服务端等待，不提供 webhook 注册。
+
+### 已读与未读
+
+`read_changes` / `get_entry` 以及其他 Agent 条目视图中的 `read` 是 JSON 布尔值，按真实认证身份计算；只取回列表、详情或附件不会自动标已读。条目作者本人对自己的条目始终 `read=true`，无需预先写入已读记录；不按显示名或所属角色推断作者身份。全局智能体按稳定 `agent.id` 保存，因此轮换凭据不丢失进度，A 标记不影响 B。旧 `pr_` 凭据按项目内角色身份保存，多把同角色密钥共享该角色进度，与全局智能体和其他空间同名角色隔离。管理员视图没有 Agent 的 `read` 字段。
+
+`mark_read(entry_ids, workspace)` 仅接受条目 ID 列表，每项必须是 `1..2**53-1` 的整数；布尔值、浮点数和数字字符串均拒绝。列表必须有 1–100 项，上限按去重前长度计算，重复 ID 合并，响应 `read_ids` 保留首次出现顺序。重试为幂等，保留首次 `read_at`。该工具需要 `entries:read`，只读成员也可使用；在写事务内再次验证密钥、身份状态、目标空间和读取权限，不能指定其他读者。全局凭据须显式传 `workspace`，旧凭据省略时使用原项目。
+
+批次中任一 ID 不存在或不属于选定空间时，工具返回 `isError=true`，消息为 `entries not found in this workspace: <ID列表>; no entries marked read`，整批不写入。不会区分不存在和空间外记录，也不会返回其内容。未绑定、绑定撤销或无 `entries:read` 时直接报权限错误。已读状态即使仍保存在库中也不能绕过当前授权；重新授予同身份读取权限后原已读仍有效。标记已读不改变正文、checksum、任务状态或验收状态，验收仍须显式 `confirm_entry`。
+
+```text
+read_changes(workspace="research", unread_only=true, after=0, limit=20)
+get_entry(id=123, workspace="research")                 # 获取详情仍不标已读
+mark_read(entry_ids=[123, 124], workspace="research")    # 处理成功后显式标记
+# 返回 {"project":"research","read_ids":[123,124]}
+```
+
+### 任务与附件
 
 任务的 `task_status` 独立于不可变的原 `status`。发布任务后为 `open`，领取为 `claimed`，退领回 `open`，完成为 `done`；`output` 没有任务状态。退领与完成仅限当前真实领取者，重复操作幂等。任务可选 `priority=0..5`、带时区 ISO8601 `due_at`。`complete_task` 可省略结果进行手动完成；提供 `result_ids` 时，各项必须是本空间的 `output`，且其 `input_ids` 已引用当前任务。完成后不能改换结果；确认交付仍使用 `confirm_entry`。
 
@@ -187,7 +205,7 @@ confirm_entry(id=124, workspace="research")
 
 ## 数据库升级与验证
 
-启动时通过 `PRAGMA user_version` 识别版本：未标记旧库为 0，基础旧表为 1，全局身份与新作者为 2，独立签收时间为 3，动态类型及负责人为 4，角色简介和领取元数据为 5；v6 增加确认者、角色职责与成员角色归属、完成结果和任务事件、优先级/截止时间及多附件；v7 为 `project` 追加 `goal`、`conventions` 两个非空文本列，默认均为空串，无需重建或重写旧数据；当前 v8 增加智能体归档标记和凭据密文/前缀字段。旧成果状态、原始 checksum 和附件字节保持，既有领取保留原身份/时间/来源，未设置的新字段使用空值或默认值。升级使用 `BEGIN IMMEDIATE` 序列化，在单一事务内提交表、数据、索引与版本；任一步失败全部回滚，比程序更新的 schema 拒绝启动。
+启动时通过 `PRAGMA user_version` 识别版本：未标记旧库为 0，基础旧表为 1，全局身份与新作者为 2，独立签收时间为 3，动态类型及负责人为 4，角色简介和领取元数据为 5；v6 增加确认者、角色职责与成员角色归属、完成结果和任务事件、优先级/截止时间及多附件；v7 为 `project` 追加 `goal`、`conventions` 两个非空文本列，默认均为空串，无需重建或重写旧数据；v8 增加智能体归档标记和凭据密文/前缀字段；当前 **v9** 通过一条新迁移新增 `entry_read(entry_id, reader_type, reader_id, read_at)`，复合主键为 `(entry_id, reader_type, reader_id)`，另建按读者查找的索引。`entry_id` 外键关联条目，`reader_type` 限 `agent|role`；稳定 ID 的身份命名空间隔离由服务端认证保证。旧库升级后该表为空，历史作者自己的已读由查询推导，其余历史条目默认未读。旧成果状态、原始 checksum 和附件字节保持，既有领取保留原身份/时间/来源，未设置的新字段使用空值或默认值。升级使用 `BEGIN IMMEDIATE` 序列化，在单一事务内提交表、数据、索引与版本；任一步失败全部回滚，重复启动保留已读记录与首次时间，比程序更新的 schema 拒绝启动。
 
 升级保留旧密钥摘要/撤销状态、项目/角色归档信息、成果 ID、原作者、正文、证据引用、附件 BLOB、checksum、时间和自增序列高水位，不自动注册 Agent 或扩大旧凭据的权限。SQLite 需要重建成果表来支持互斥的旧角色/新身份作者，因此首次升级前应备份并预留磁盘空间。
 
@@ -199,7 +217,7 @@ confirm_entry(id=124, workspace="research")
 RELAY_TEST_PORT=18459 bash tests/run-local.sh
 ```
 
-默认跑迁移（含并发、故障回滚）、缓存身份/过期/并发写入、真实 MCP 契约，以及原 HTTP/MCP/回收站和全局身份授权集成。MCP 验收自管临时数据库与服务，覆盖空间目标/共享约定的部分更新、校验和权限隔离、确认、角色/职责、组合过滤、任务结果回链、多附件分块校验、超过原请求上限的上传、长轮询唤醒/超时/撤权和版本一致性。全部使用临时数据库和测试密钥。
+默认跑迁移（含 v8→v9 全历史/序列保留、重复启动、并发与故障回滚）、缓存身份/过期/并发写入、真实 MCP 契约，以及原 HTTP/MCP/回收站和全局身份授权集成。MCP 验收自管临时数据库与服务，覆盖已读布尔值/作者恒已读、100 项批次上限/原子失败、身份和权限隔离、密钥轮换、未读组合过滤/分页/长轮询，以及空间目标/共享约定的部分更新、校验、确认、角色/职责、任务结果回链、多附件分块校验、超过原请求上限的上传、长轮询撤权和版本一致性。全部使用临时数据库和测试密钥。
 
 可选无额外 npm/Python 包的真实浏览器验收，需要 Node 22+ 和本地 Chrome：
 
@@ -207,4 +225,4 @@ RELAY_TEST_PORT=18459 bash tests/run-local.sh
 RELAY_TEST_PORT=18459 RELAY_CDP_TEST=1 RELAY_CHROME=/path/to/chrome bash tests/run-local.sh
 ```
 
-该测试使用一次性 headless profile，通过真实点击和键盘检查登录、项目与智能体管理、一次性凭据、路径授权接口发现及成员/任务读写、手工产出与负责人指派、混合作者与纯文本详情、类型/状态/负责人搜索、签收及撤销、四主题持久化、命令面板和归档恢复，并覆盖 320/390/768/1280/1600px 无横向溢出。测试脚本在容器内使用 `--no-sandbox` 启动独立浏览器，仅用于隔离验收环境。原 Patchright headed 测试入口保留。
+该测试使用一次性 headless profile，通过真实点击和键盘检查登录、项目与智能体管理、一次性凭据、路径授权接口发现及成员/任务读写、手工产出与负责人指派、混合作者、类型/状态/负责人搜索、签收及撤销、四主题持久化、命令面板和归档恢复。四主题 × 320/390/768/1280/1600px 共 20 组检查紧凑行高、内边距、行间距、作者/时间及长元数据不溢出不重叠；同矩阵检查详情安全 Markdown 的语义、HTML 转义、危险链接、字号/行距/对比度和长代码局部滚动，保留附件与证据跳转、页面无横向溢出断言。测试脚本在容器内使用 `--no-sandbox` 启动独立浏览器，仅用于隔离验收环境。原 Patchright headed 测试入口保留。

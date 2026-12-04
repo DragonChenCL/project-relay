@@ -166,17 +166,18 @@ def main():
     assert (claimed['claimed_by_type'], claimed['claimed_by_id'], claimed['claimed_by_name']) == ('agent', other_agent['id'], 'Other identity')
     assert claimed['claim_source'] == 'self' and claimed['claimed_at']
     assert req('/connect/' + other_token + '/api/v1/workspaces/' + one + '/entries/' + str(task_id) + '/claim', 'POST', {}) == claimed
-    assert req(p + '/entries/' + str(task_id) + '/claim', 'POST', {'claimant_type': 'agent', 'claimant_id': other_agent['id']}) == claimed
+    assert req(p + '/entries/' + str(task_id) + '/claim', 'POST', {'claimant_type': 'agent', 'claimant_id': other_agent['id']}) == {k: v for k, v in claimed.items() if k != 'read'}
+    assert claimed['read'] is False
     req(endpoint + '/' + str(task_id) + '/claim', 'POST', {}, 409, token)
-    assert tool(token, False, 'get_entry', {'workspace': one, 'id': task_id}) == claimed
-    assert req(endpoint + '/' + str(task_id), token=token) == claimed
+    assert tool(token, False, 'get_entry', {'workspace': one, 'id': task_id}) == {**claimed, 'read': True}
+    assert req(endpoint + '/' + str(task_id), token=token) == {**claimed, 'read': True}
     assert req(p + '/entries', 'POST', {'role': 'scout', 'job': 'legacy-claim', 'run_id': 'once', 'status': 'result', 'title': 'Claimable task', 'kind': 'task'}, 201)
     legacy_task = req(p)['items'][0]['id']
     admin_registered = req(p + '/entries/' + str(legacy_task) + '/claim', 'POST', {'claimant_type': 'role', 'claimant_id': 'scout'})
     assert admin_registered['claim_source'] == 'admin' and admin_registered['claimed_by_type'] == 'role'
     legacy = req(p + '/keys', 'POST', {'role': 'scout'}, 201)['token']
-    assert tool(legacy, True, 'claim_task', {'id': legacy_task}) == admin_registered
-    assert tool(legacy, False, 'claim_task', {'id': legacy_task}) == admin_registered
+    assert tool(legacy, True, 'claim_task', {'id': legacy_task}) == {**admin_registered, 'read': True}
+    assert tool(legacy, False, 'claim_task', {'id': legacy_task}) == {**admin_registered, 'read': True}
     tool(token, False, 'claim_task', {'workspace': one, 'id': first}, err=True)
     tool(token, False, 'list_members', {'workspace': hidden}, err=True)
 

@@ -55,7 +55,7 @@ def handshake(key, use_url):
     assert x['serverInfo']['name']=='project-relay'
     mcp(key,use_url,'notifications/initialized',notify=True)
     expected={'list_workspaces','list_members','project_info','publish_result','claim_task','read_changes','get_entry','read_attachment',
-              'confirm_entry','list_roles','define_role','set_member_role','update_member','update_workspace','release_task','complete_task'}
+              'confirm_entry','list_roles','define_role','set_member_role','update_member','update_workspace','release_task','complete_task','mark_read'}
     assert {i['name'] for i in mcp(key,use_url,'tools/list')['tools']}==expected
     if key.startswith('pr_'):
         assert tool(key,use_url,'project_info',{})['server_version']==x['serverInfo']['version']

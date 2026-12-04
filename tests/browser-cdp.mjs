@@ -28,7 +28,7 @@ const browser = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-dev-
 let socket;
 const pending = new Map();
 let serial = 0, loggedIn = false, initial401 = 0, documentNavigation = 0;
-const errors = [], external = [], httpErrors = [], screenshots = [], searchLayouts = [];
+const errors = [], external = [], httpErrors = [], screenshots = [], searchLayouts = [], feedLayouts = [], markdownLayouts = [];
 const inFlight = new Map(), expectedHttpErrors = new Map();
 try {
   const endpoint = await new Promise((accept, reject) => {
@@ -150,6 +150,45 @@ try {
     assert.equal(layout.paddingLeft, '35px', 'Search input preserves icon padding');
     assert(layout.gap >= 4, 'Search placeholder/text clears the icon: ' + JSON.stringify(layout));
     searchLayouts.push(layout);
+  };
+  const checkFeedLayout = async simpleTitle => {
+    const layout = await evaluate(`(()=>{const rows=[...document.querySelectorAll('.feed-row')],simple=rows.find(n=>n.querySelector('.entry-title')?.textContent===${JSON.stringify(simpleTitle)}),bad=[];
+      const within=(child,parent)=>{const a=child.getBoundingClientRect(),b=parent.getBoundingClientRect();return a.left>=b.left-1&&a.right<=b.right+1&&a.top>=b.top-1&&a.bottom<=b.bottom+1;};
+      for(const [index,row] of rows.entries()){
+        const main=row.querySelector('.entry-main'),identity=row.querySelector('.entry-identity'),title=row.querySelector('.entry-title'),meta=row.querySelector('.entry-meta');
+        for(const n of [main,identity,title,meta,...identity.children,...meta.children])if(!within(n,n.parentElement)||n.scrollWidth>n.clientWidth+1)bad.push({row:index,part:n.className,overflow:n.scrollWidth-n.clientWidth});
+        const items=[...meta.children];for(let i=0;i<items.length;i++)for(let j=i+1;j<items.length;j++){const a=items[i].getBoundingClientRect(),b=items[j].getBoundingClientRect();if(Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1)bad.push({row:index,overlap:[items[i].className,items[j].className]});}
+        if(identity.getBoundingClientRect().bottom>title.getBoundingClientRect().top+1||title.getBoundingClientRect().bottom>meta.getBoundingClientRect().top+1)bad.push({row:index,order:'identity/title/metadata'});
+        if(index&&Math.abs(row.getBoundingClientRect().top-rows[index-1].getBoundingClientRect().bottom)>1)bad.push({row:index,gap:'extra space between rows'});
+      }
+      if(!simple)return {width:innerWidth,missing:true,bad};const style=getComputedStyle(simple),title=getComputedStyle(simple.querySelector('.entry-title')),author=getComputedStyle(simple.querySelector('.entry-agent-name')),meta=getComputedStyle(simple.querySelector('.entry-meta'));
+      return {theme:document.documentElement.dataset.theme,width:innerWidth,rows:rows.length,height:simple.getBoundingClientRect().height,paddingTop:parseFloat(style.paddingTop),paddingBottom:parseFloat(style.paddingBottom),titleSize:parseFloat(title.fontSize),titleLineHeight:parseFloat(title.lineHeight),authorSize:parseFloat(author.fontSize),metaSize:parseFloat(meta.fontSize),bad};})()`);
+    assert.equal(layout.missing, undefined, 'Compact reference row is present');
+    assert.deepEqual(layout.bad, [], 'Feed author/time and metadata stay within their rows without overlaps: ' + JSON.stringify(layout));
+    assert(layout.paddingTop <= 10 && layout.paddingBottom <= 10, 'Compact row vertical padding: ' + JSON.stringify(layout));
+    assert(layout.height <= (layout.width < 768 ? 126 : 104), 'Ordinary output remains a dense, readable row: ' + JSON.stringify(layout));
+    assert(layout.titleSize >= 14 && layout.titleLineHeight >= layout.titleSize * 1.5 && layout.authorSize >= 13 && layout.metaSize >= 11, 'Density preserves readable text sizes: ' + JSON.stringify(layout));
+    feedLayouts.push(layout);
+  };
+  const checkMarkdownLayout = async () => {
+    const layout = await evaluate(`(()=>{const body=document.querySelector('#details .markdown-body'),pre=body.querySelector('pre'),style=getComputedStyle(body),code=getComputedStyle(pre),box=body.getBoundingClientRect(),overflow=[];
+      for(const n of body.querySelectorAll('p,h1,h2,h3,ul,ol,blockquote,pre,a')){const r=n.getBoundingClientRect();if(r.left<box.left-1||r.right>box.right+1)overflow.push(n.tagName);}
+      const rgb=value=>(value.match(/[\\d.]+/g)||[]).map(Number),over=(front,back)=>{const alpha=front[3]??1;return front.slice(0,3).map((v,i)=>v*alpha+back[i]*(1-alpha));};
+      let background=[255,255,255];const ancestors=[];for(let n=body;n;n=n.parentElement)ancestors.unshift(n);for(const n of ancestors)background=over(rgb(getComputedStyle(n).backgroundColor),background);
+      const luminance=rgb=>rgb.map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;}).reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0),ink=luminance(rgb(style.color)),paper=luminance(background);
+      return {theme:document.documentElement.dataset.theme,width:innerWidth,fontSize:parseFloat(style.fontSize),lineHeight:parseFloat(style.lineHeight),headingSize:parseFloat(getComputedStyle(body.querySelector('h1')).fontSize),codeSize:parseFloat(code.fontSize),whiteSpace:code.whiteSpace,codeOverflow:code.overflowX,codeScrollable:pre.scrollWidth>pre.clientWidth,bodyOverflow:body.scrollWidth>body.clientWidth+1,contrast:(Math.max(ink,paper)+.05)/(Math.min(ink,paper)+.05),overflow,
+        unsafeElements:body.querySelectorAll('script,img,svg,iframe,object,embed,style,[onerror],[onload]').length,unsafeLinks:[...body.querySelectorAll('a')].filter(a=>!/^https?:$/.test(new URL(a.href).protocol)||a.target!=='_blank'||!a.relList.contains('noopener')||!a.relList.contains('noreferrer')).length,executed:!!window.__relayUnsafe};})()`);
+    assert(layout.fontSize >= 16 && layout.lineHeight >= layout.fontSize * 1.7 && layout.headingSize > layout.fontSize && layout.codeSize >= 13, 'Drawer Markdown retains reading typography: ' + JSON.stringify(layout));
+    assert.equal(layout.bodyOverflow, false, 'Markdown does not widen its drawer');
+    assert.deepEqual(layout.overflow, [], 'Markdown blocks and links stay inside the drawer: ' + JSON.stringify(layout));
+    assert.equal(layout.whiteSpace, 'pre', 'Fenced code preserves whitespace');
+    assert.equal(layout.codeOverflow, 'auto', 'Long code scrolls within its own block');
+    assert.equal(layout.codeScrollable, true, 'Long code remains accessible without squeezing body text');
+    assert(layout.contrast >= 4.5, 'Markdown body keeps readable theme contrast: ' + JSON.stringify(layout));
+    assert.equal(layout.unsafeElements, 0, 'Markdown HTML and executable elements remain escaped');
+    assert.equal(layout.unsafeLinks, 0, 'Rendered Markdown links use safe protocols and new-tab isolation');
+    assert.equal(layout.executed, false, 'Markdown never executes raw HTML');
+    markdownLayouts.push(layout);
   };
   const shot = async name => {
     if (!screenshotDir) return;
@@ -317,9 +356,11 @@ try {
   const globalTitle = '交付预检：请复核发布清单';
   const pathTaskTitle = '协作任务：补充方案对比与验收说明';
   const plainText = '<b>这是一段原始交班文本，不应作为 HTML 渲染。</b>\n<img src="https://outside.invalid/private.png" onerror="window.__relayUnsafe=true">\n结论：两条关键路径均已核验，请接班人复核。';
-  const legacyItem = await api('/api/v1/entries', 'POST', {job:'research-v2',run_id:'legacy-evidence',kind:'output',status:'result',title:legacyTitle,content:'已梳理 12 份资料，完成候选方案对比。\n下一步：结合约束条件评估成本，并保留原始来源。',source_url:'https://example.com/evidence'}, legacy.token);
-  const globalItem = await api('/api/v1/workspaces/' + slug + '/entries', 'POST', {job:'release-v2',run_id:'global-review',kind:'output',status:'needs_review',title:globalTitle,content:plainText}, global.token);
-  const pathItem = await api(global.http + '/workspaces/' + slug + '/entries', 'POST', {job:'delivery-v2',run_id:'path-task',kind:'task',status:'needs_review',title:pathTaskTitle,content:'请补充方案 A / B 的投入、风险与交付时间，并提交可追溯的验收结论。',assignee_type:'role',assignee_id:'scout'}, undefined, true);
+  const markdownText = ['# 交付核验清单', '', '阅读 **重点结论**、*边界条件* 和 `const ready = true`。', '', '- 第一份证据', '- 第二份证据', '  - 嵌套的来源核验', '', '3. 先复核证据', '4. 再确认交班', '', '> 保留可追溯的引用与明确的限制。', '', '```js', 'const safe = "<script>literal only</script>";', 'const longLine = "' + 'evidence_'.repeat(50) + '";', '```', '', plainText, '', '<script>window.__relayUnsafe=true</script>', '<svg onload="window.__relayUnsafe=true"></svg>', '', '[可信链接](https://example.com/evidence?scope=relay)', '', '[危险脚本](javascript:window.__relayUnsafe=true) [危险数据](data:text/html,unsafe) [协议相对链接](//outside.invalid/private)'].join('\n');
+  const legacyItem = await api('/api/v1/entries', 'POST', {job:'research-v2',run_id:'legacy-evidence',kind:'output',status:'result',title:legacyTitle,content:'已梳理 12 份资料，完成候选方案对比。\n下一步：结合约束条件评估成本，并保留原始来源。',source_url:'https://example.com/evidence',file_name:'evidence.txt',file_base64:Buffer.from('traceable evidence').toString('base64')}, legacy.token);
+  const globalItem = await api('/api/v1/workspaces/' + slug + '/entries', 'POST', {job:'release-v2',run_id:'global-review',kind:'output',status:'needs_review',title:globalTitle,content:markdownText}, global.token);
+  const longJob = 'delivery-v2/' + 'batch'.repeat(23);
+  const pathItem = await api(global.http + '/workspaces/' + slug + '/entries', 'POST', {job:longJob,run_id:'path-task',kind:'task',status:'needs_review',title:pathTaskTitle,content:'请补充方案 A / B 的投入、风险与交付时间，并提交可追溯的验收结论。',assignee_type:'role',assignee_id:'scout',input_ids:[legacyItem.id]}, undefined, true);
   const storedPathTask = await api(global.http + '/workspaces/' + slug + '/entries/' + pathItem.id, 'GET', undefined, undefined, true);
   assert.equal(storedPathTask.kind, 'task');
   assert.equal(storedPathTask.assignee_type, 'role');
@@ -327,19 +368,31 @@ try {
   assert((await api(global.http + '/workspaces/' + slug + '/entries', 'GET', undefined, undefined, true)).items.some(row => row.id === pathItem.id), 'Path HTTP task write and read');
   await refresh();
   await wait('document.querySelectorAll(".feed-row").length===3');
-  const authors = await evaluate('[...document.querySelectorAll(".feed-row .entry-meta")].map(n=>n.textContent)');
-  assert(authors.some(text => text.includes('智能体 · ' + agentName)));
-  assert(authors.some(text => text.startsWith('scout ·')));
-  assert(authors.every(text => !text.includes('null') && !text.includes('undefined')));
+  const authors = await evaluate(`[...document.querySelectorAll('.feed-row .entry-identity')].map(n=>({name:n.querySelector('.entry-agent-name')?.textContent,kind:n.querySelector('.entry-author-kind')?.textContent,time:n.querySelector('time')?.dateTime,id:n.querySelector('.entry-record-id')?.textContent}))`);
+  assert(authors.some(row => row.name === agentName && row.kind.includes('智能体')));
+  assert(authors.some(row => row.name === 'scout' && row.kind === '角色'));
+  assert(authors.every(row => row.name && !/null|undefined/.test(row.name) && !Number.isNaN(Date.parse(row.time)) && /^#\d+$/.test(row.id)), 'Compact identity retains author, machine-readable time and record ID');
+  assert((await rowText(legacyTitle)).includes('1 个附件'), 'Attachment count shares the compact metadata row');
+  assert((await rowText(pathTaskTitle)).includes('引用 1 条'), 'Evidence count shares the compact metadata row');
   await openEntry(globalTitle);
-  assert.equal(await evaluate('document.querySelector("#details pre").textContent'), plainText);
-  assert.equal(await evaluate('document.querySelectorAll("#details pre b,#details pre img").length'), 0);
-  assert.equal(await evaluate('!!window.__relayUnsafe'), false);
+  const markdown = await evaluate(`(()=>{const n=document.querySelector('#details .markdown-body');return {text:n.textContent,heading:n.querySelector('h1')?.textContent,strong:n.querySelector('strong')?.textContent,em:n.querySelector('em')?.textContent,inlineCode:n.querySelector('p code')?.textContent,quote:n.querySelector('blockquote')?.textContent,nestedList:!!n.querySelector('ul ul'),orderedStart:n.querySelector('ol')?.start,language:n.querySelector('pre')?.dataset.language,links:[...n.querySelectorAll('a')].map(a=>a.href)};})()`);
+  assert(plainText.split('\n').every(line => markdown.text.includes(line)), 'Raw HTML remains readable text inside the rendered Markdown body');
+  assert.equal(markdown.heading, '交付核验清单');
+  assert.equal(markdown.strong, '重点结论');
+  assert.equal(markdown.em, '边界条件');
+  assert.equal(markdown.inlineCode, 'const ready = true');
+  assert(markdown.quote.includes('可追溯的引用') && markdown.nestedList, 'Quotes and nested lists render as semantic Markdown');
+  assert.equal(markdown.orderedStart, 3, 'Ordered list preserves its starting number');
+  assert.equal(markdown.language, 'js');
+  assert.deepEqual(markdown.links, ['https://example.com/evidence?scope=relay'], 'Unsafe and protocol-relative Markdown URLs stay literal');
+  await checkMarkdownLayout();
   assert((await evaluate('document.querySelector("#details").textContent')).includes('智能体 · ' + agentName));
   await key('Escape');
   await wait('!document.querySelector("#detail").open');
-  await openEntry(legacyTitle);
+  await pointerClick(`[...document.querySelectorAll('.feed-row')].find(n=>n.querySelector('.entry-title')?.textContent===${JSON.stringify(legacyTitle)}).querySelector('.entry-avatar')`, 'feed row opens details outside its title');
+  await wait(`document.querySelector('#detail.entry-drawer')?.open && document.querySelector('#details h2')?.textContent===${JSON.stringify(legacyTitle)}`);
   assert.equal(await evaluate('document.querySelector("#details a[target=_blank]").rel'), 'noopener noreferrer');
+  assert.equal(await evaluate('document.querySelector("#details .attachment-link").getAttribute("href")'), project + '/entries/' + legacyItem.id + '/file', 'Compact attachment summary retains the detail download link');
   // A real pointer on the drawer backdrop must dismiss it too.
   const drawerBox = await evaluate('(()=>{const r=document.querySelector("#detail").getBoundingClientRect();return {left:r.left,top:r.top}})()');
   assert(drawerBox.left > 5, 'Desktop drawer leaves a backdrop target');
@@ -429,6 +482,9 @@ try {
   assert((await rowText(pathTaskTitle)).includes('已领取 · 研究与交付'));
   await openEntry(pathTaskTitle);
   await claimDetail(roleClaim, '研究与交付');
+  await clickText('#details .evidence button', '#' + legacyItem.id);
+  await wait(`document.querySelector('#details h2')?.textContent===${JSON.stringify(legacyTitle)}`);
+  assert((await evaluate('document.querySelector("#details .attachment-link").textContent')).includes('evidence.txt'), 'Evidence navigation opens the cited entry with its attachment');
   await key('Escape');
   await wait('!document.querySelector("#detail").open');
 
@@ -515,6 +571,18 @@ try {
     await workspaceReady(projectName);
     assert.equal(await evaluate('document.documentElement.dataset.theme'), theme, 'Theme survives reload: ' + theme);
     assert.equal(await evaluate('localStorage.getItem("relay-theme")'), theme);
+    for (const width of [320,390,768,1280,1600]) {
+      await viewport(width, width < 768 ? 900 : 1000);
+      await noOverflow('Compact workspace ' + theme + ' ' + width + 'px');
+      await checkSearchLayout();
+      await checkFeedLayout(manualOutputTitle);
+      assert.equal(await evaluate(`[...document.querySelectorAll('.entry-job')].some(n=>n.textContent===${JSON.stringify(longJob)})`), true, 'Long batch metadata remains available without truncating its text');
+      await openEntry(globalTitle);
+      await noOverflow('Markdown drawer ' + theme + ' ' + width + 'px');
+      await checkMarkdownLayout();
+      await key('Escape');
+      await wait('!document.querySelector("#detail").open');
+    }
   }
   await viewport(1600, 1000);
   await checkSearchLayout();
@@ -613,7 +681,11 @@ try {
   assert.deepEqual(httpErrors, [], 'Unexpected HTTP errors (initial login 401 and asserted claim conflicts only)');
   assert([...expectedHttpErrors.values()].every(count => count === 0), 'Every expected claim rejection was observed');
   if (screenshotDir) assert.equal(screenshots.length, 5, 'Keep the five credential-free visual review captures');
-  console.log('PASS: real UI login/project/role/identity/credentials/binding; safe member descriptions/duties and role-description editing; cookie-free path HTTP discovery, members and task read/write/self-claim; optional designated task publishing without auto-claim; designated claimant 403 and existing claimant 409; idempotent self-claim; admin claim registration UI and persisted claimant/source/time; kind/status/assignee/claimant filters; review/undo counts; four persistent themes; command keyboard; drawer dismissal; custom archive/cancel/restore; 320/390/768/1280/1600px layouts; browser errors=[]; external requests=[]; unexpected HTTP errors=[]');
+  assert.equal(feedLayouts.length, 20, 'Compact feed covers four themes at all five widths');
+  assert.equal(markdownLayouts.length, 21, 'Markdown safety and readability cover the initial drawer plus the full theme/width matrix');
+  console.log('PASS: real UI login/project/role/identity/credentials/binding; safe member descriptions/duties and role-description editing; cookie-free path HTTP discovery, members and task read/write/self-claim; optional designated task publishing without auto-claim; designated claimant 403 and existing claimant 409; idempotent self-claim; admin claim registration UI and persisted claimant/source/time; kind/status/assignee/claimant filters; review/undo counts; four persistent themes; compact row height/padding/spacing, complete author/time and non-overlapping long metadata; attachment/evidence counts and detail navigation; safe semantic Markdown, readable typography/contrast and locally scrolling code across 4 themes x 320/390/768/1280/1600px; command keyboard; drawer dismissal; custom archive/cancel/restore; browser errors=[]; external requests=[]; unexpected HTTP errors=[]');
+  console.log('Compact feed layouts: ' + JSON.stringify(feedLayouts));
+  console.log('Markdown layouts: ' + JSON.stringify(markdownLayouts));
   console.log('Search icon spacing: ' + JSON.stringify(searchLayouts));
   if (screenshots.length) console.log('Screenshots: ' + screenshots.join(', '));
 } catch (error) {

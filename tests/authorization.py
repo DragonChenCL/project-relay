@@ -130,6 +130,63 @@ class AuthorizationTests(unittest.TestCase):
             self.assertEqual(hashlib.sha256(self.token.encode()).hexdigest(), key['digest'])
 
 
+    def test_mark_read_rechecks_permissions_and_lifecycle_inside_transaction(self):
+        item = relay.publish(self.legacy, **self.payload)['id']
+        relay.mark_entries_read(self.cached, [item], 'one')
+        with relay.con() as c:
+            records = [tuple(row) for row in c.execute('SELECT * FROM entry_read')]
+        cases = [
+            ("UPDATE project_agent SET permissions='[]'", "UPDATE project_agent SET permissions='[\"entries:read\"]'", 403),
+            ("UPDATE project_agent SET revoked_at='revoked'", "UPDATE project_agent SET revoked_at=NULL", 403),
+            ("UPDATE agent_credential SET revoked=1", "UPDATE agent_credential SET revoked=0", 401),
+            ("UPDATE agent_credential SET expires_at='2000-01-01'", "UPDATE agent_credential SET expires_at='9999-01-01'", 401),
+            ("UPDATE agent SET disabled_at='disabled'", "UPDATE agent SET disabled_at=NULL", 401),
+            ("UPDATE agent SET archived_at='archived'", "UPDATE agent SET archived_at=NULL", 401),
+            ("UPDATE project SET archived_at='archived' WHERE slug='one'", "UPDATE project SET archived_at=NULL WHERE slug='one'", 403),
+        ]
+        for mutate, restore, code in cases:
+            with self.subTest(mutate=mutate):
+                with relay.con() as c:
+                    c.execute(mutate)
+                self.fault(code, relay.mark_entries_read, self.cached, [item], 'one')
+                self.fault(code, relay.changes, 'one', agent=self.cached, unread_only=True)
+                self.fault(code, relay.entry, 'one', item, agent=self.cached)
+                with relay.con() as c:
+                    self.assertEqual([tuple(row) for row in c.execute('SELECT * FROM entry_read')], records)
+                    c.execute(restore)
+        self.assertTrue(relay.entry('one', item, agent=self.cached)['read'])
+
+    def test_mark_read_storage_failure_rolls_back_entire_batch(self):
+        first = relay.publish(self.legacy, **self.payload)['id']
+        second = relay.publish(self.legacy, **{**self.payload, 'run_id': 'second'})['id']
+        with relay.con() as c:
+            c.execute(f'''CREATE TRIGGER reject_second_read BEFORE INSERT ON entry_read
+                WHEN NEW.entry_id={second} BEGIN SELECT RAISE(ABORT,'injected read failure'); END''')
+        with self.assertRaisesRegex(relay.sqlite3.IntegrityError, 'injected read failure'):
+            relay.mark_entries_read(self.cached, [first, second], 'one')
+        with relay.con() as c:
+            self.assertEqual(c.execute('SELECT count(*) FROM entry_read').fetchone()[0], 0)
+            c.execute('DROP TRIGGER reject_second_read')
+        self.assertEqual(relay.mark_entries_read(self.cached, [first, second], 'one')['read_ids'], [first, second])
+        self.assertEqual(relay.changes('one', agent=self.cached, unread_only=True)['items'], [])
+
+    def test_concurrent_mark_read_retries_keep_first_timestamp_and_identity(self):
+        items = [relay.publish(self.legacy, **{**self.payload, 'run_id': str(i)})['id'] for i in range(4)]
+        with relay.con() as c:
+            c.execute('INSERT INTO entry_read VALUES(?,?,?,?)',
+                      (items[0], 'agent', self.agent_id, '2000-01-01T00:00:00+00:00'))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as workers:
+            results = list(workers.map(lambda _: relay.mark_entries_read(self.cached, items, 'one'), range(16)))
+        self.assertTrue(all(result['read_ids'] == items for result in results))
+        with relay.con() as c:
+            rows = c.execute('SELECT * FROM entry_read ORDER BY entry_id').fetchall()
+            self.assertEqual(len(rows), 4)
+            self.assertTrue(all((row['reader_type'], row['reader_id']) == ('agent', self.agent_id) for row in rows))
+            self.assertEqual(rows[0]['read_at'], '2000-01-01T00:00:00+00:00')
+            self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
+        self.assertFalse(relay.changes('one', agent=self.cached, unread_only=True)['has_more'])
+
+
 if __name__ == '__main__':
     try:
         unittest.main(verbosity=2)
