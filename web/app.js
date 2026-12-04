@@ -1,220 +1,223 @@
 'use strict';
-const $=id=>document.getElementById(id), root=$('workspace'), dlg=$('detail');
-const states={result:'有产出',no_change:'无变化',failed:'失败',needs_review:'待你确认'};
-let project=null, generation=0, dialogTrigger=null, page='workspace';
+
+const $=id=>document.getElementById(id);
+const root=$('workspace'),drawer=$('detail'),modal=$('modal'),command=$('command');
+const statuses={result:'有产出',needs_review:'待确认',confirmed:'已确认',failed:'需介入',no_change:'无变化'};
+const themes={violet:'星曜暗夜',cyan:'极光深海',amber:'黑金流光',light:'晨雾靛蓝'};
+const permissionOptions=[['entries:read','读取项目动态'],['entries:write','发布交班记录'],['attachments:read','查看与下载附件'],['attachments:write','上传交付附件']];
 const viewState=Object.create(null);
-const date=s=>s?new Date(s).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'从未交班';
-function el(tag,text=null,cls=null){const n=document.createElement(tag);if(text!==null)n.textContent=text;if(cls)n.className=cls;return n;}
-function button(text,fn,cls='quiet'){const n=el('button',text,cls);n.type='button';n.onclick=()=>action(n,fn);return n;}
-function inform(text='',bad=false){const n=$('notice');n.textContent=text;n.hidden=!text;n.classList.toggle('err',bad);}
-async function api(path,method='GET',data){
-  const opt={method,credentials:'same-origin',headers:{}};
-  if(data!==undefined){opt.body=JSON.stringify(data);opt.headers['Content-Type']='application/json';}
-  let r;
-  try{r=await fetch(path,opt);}catch{throw new Error('网络连接失败，请检查服务后重试。');}
-  let result;
-  try{result=await r.json();}catch{throw new Error(`服务暂时无法读取响应（HTTP ${r.status}），请稍后重试。`);}
-  if(!r.ok){const error=new Error(result.error||`请求失败（HTTP ${r.status}）`);error.status=r.status;throw error;}
-  return result;
+let project=null,projectData=null,projectList=[],agentCatalog=[],currentMembers=[];
+let page='workspace',selectedAgent=null,generation=0,detailGeneration=0,modalRevision=0;
+let commandItems=[],commandIndex=0,modalTrigger=null,drawerTrigger=null,theme='violet';
+const mobile=matchMedia('(max-width: 1023px)'),reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
+function el(tag,text=null,cls=null){const n=document.createElement(tag);if(text!==null)n.textContent=String(text);if(cls)n.className=cls;return n;}
+function icon(name){
+  const paths={plus:['M12 5v14M5 12h14'],arrow:['m9 5 7 7-7 7'],robot:['M12 3v4M9 3h6','M5 10h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z','M8 15h.01M16 15h.01M9 18h6'],user:['M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2','M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z'],users:['M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2','M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z','M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75'],activity:['m2 12 4 0 3-9 6 18 3-9h4'],clock:['M12 6v6l4 2','M22 12a10 10 0 1 0-20 0 10 10 0 0 0 20 0Z'],search:['M19 10a8 8 0 1 0-16 0 8 8 0 0 0 16 0Z','m17 16 5 5'],file:['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z','M14 2v6h6M8 13h8M8 17h5'],attachment:['m21 11-9 9a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7L9 17.4a2 2 0 0 1-2.8-2.8l8.5-8.5'],key:['M15 7a5 5 0 1 1-4 4','m11 11 9-9m-4 4 3 3 3-3-3-3'],check:['m5 12 4 4L19 6'],trash:['M3 6h18M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2','m5 6 1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7M14 10v7']};
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');for(const [k,v] of Object.entries({viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.8','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(k,v);svg.classList.add('icon');for(const d of paths[name]||paths.file){const p=document.createElementNS(svg.namespaceURI,'path');p.setAttribute('d',d);svg.append(p);}return svg;
 }
-function auth(ok){
-  $('gate').hidden=ok;$('desk').hidden=!ok;$('logout').hidden=!ok;
-  if(!ok){generation++;project=null;page='workspace';root.replaceChildren();$('projects').replaceChildren();$('agents-link').setAttribute('aria-current','false');$('new-project').parentElement.querySelector('#project-trash')?.remove();if(dlg.open)dlg.close();}
-}
-async function action(node,fn){node.disabled=true;inform();try{await fn();}catch(e){if(e.status===401&&node.dataset.login!=='yes')auth(false);inform(e.message,true);}finally{node.disabled=false;}}
-function submit(form,fn,login=false){form.addEventListener('submit',e=>{e.preventDefault();const b=form.querySelector('button');if(login)b.dataset.login='yes';const fields=new FormData(form);action(b,()=>fn(fields));});}
-function pill(value){return el('span',states[value]||'未交班','pill '+(value||''));}
-function author(x){return x.agent_id?`智能体 · ${x.agent_name||x.agent_id}`:x.role;}
-function card(title){const n=el('section',null,'card');n.append(el('h2',title));return n;}
+function button(text,fn,cls='quiet',symbol=null){const n=el('button',null,cls);n.type='button';if(symbol)n.append(icon(symbol));n.append(document.createTextNode(text));n.addEventListener('click',()=>action(n,fn));return n;}
+function card(title,controls=[]){const n=el('section',null,'card'),h=el('div',null,'card-head');h.append(el('h2',title));if(controls.length){const a=el('div',null,'actions');a.append(...controls);h.append(a);}n.append(h);return n;}
+function empty(title,description='',controls=[]){const n=el('div',null,'empty');n.append(icon('file'),el('p',title));if(description)n.append(el('p',description,'meta'));n.append(...controls);return n;}
 function code(text){return el('pre',text);}
-function dialog(title,children){dialogTrigger=document.activeElement;$('detail-label').textContent=title;$('details').replaceChildren(...children);if(!dlg.open)dlg.showModal();}
-$('detail').addEventListener('close',()=>{$('details').replaceChildren();if(dialogTrigger?.isConnected)dialogTrigger.focus();dialogTrigger=null;});
+function pill(value){return el('span',statuses[value]||'从未交班','pill '+(value||''));}
+function date(value){return value?new Date(value).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'从未交班';}
+function author(x){return x.agent_id?`智能体 · ${x.agent_name||x.agent_id}`:x.role;}
+function displayStatus(x){return x.confirmed_at?'confirmed':x.status;}
 function base(p=project){return '/admin/projects/'+encodeURIComponent(p);}
 function validLink(s){try{const u=new URL(s);return ['https:','http:'].includes(u.protocol)?u.href:null;}catch{return null;}}
-async function copyText(text){
-  if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(text);return;}
-  const area=el('textarea');area.value=text;area.setAttribute('readonly','');area.style.position='fixed';area.style.opacity='0';document.body.append(area);area.select();
-  const ok=document.execCommand('copy');area.remove();if(!ok)throw new Error('复制不可用，请选中文本后手动复制。');
-}
-async function detail(id,p=project){
-  const x=await api(base(p)+'/entries/'+id);if(project!==p)return;
-  const line=el('p',`${date(x.created_at)} · ${author(x)} · ${x.job} / ${x.run_id}`,'meta');
-  const parts=[el('h2',x.title),pill(x.status),line,code(x.content||'没有正文')];
-  parts.push(button('复制正文',async()=>{try{await copyText(x.content||'');$('detail-copy-status').textContent='正文已复制。';}catch(e){$('detail-copy-status').textContent=e.message;}},'quiet'));
-  const feedback=el('span','','copy-status');feedback.id='detail-copy-status';feedback.setAttribute('aria-live','polite');parts.push(feedback);
-  if(x.source_url&&validLink(x.source_url)){const a=el('a','打开原始来源');a.href=validLink(x.source_url);a.target='_blank';a.rel='noopener noreferrer';const q=el('p');q.append(a);parts.push(q);}
-  const inputIds=x.input_ids||[];
-  if(inputIds.length){const e=el('div',null,'evidence');e.append(el('span','引用：'));for(const k of inputIds)e.append(button('#'+k,()=>detail(k,p)));parts.push(e);}
-  if(x.file_name){const a=el('a','下载附件 · '+x.file_name);a.href=base(p)+'/entries/'+x.id+'/file';const q=el('p');q.append(a);parts.push(q);}
-  dialog('交班详情  #'+x.id,parts);
-}
-function permissionDependencies(fieldset){
-  const controls=Object.fromEntries([...fieldset.querySelectorAll('input[name="permission"]')].map(input=>[input.value,input]));
-  controls['entries:write'].addEventListener('change',()=>{if(controls['entries:write'].checked)controls['entries:read'].checked=true;else controls['attachments:write'].checked=false;});
-  controls['attachments:read'].addEventListener('change',()=>{if(controls['attachments:read'].checked)controls['entries:read'].checked=true;});
-  controls['attachments:write'].addEventListener('change',()=>{if(controls['attachments:write'].checked){controls['entries:write'].checked=true;controls['entries:read'].checked=true;}});
-  controls['entries:read'].addEventListener('change',()=>{if(!controls['entries:read'].checked){controls['entries:write'].checked=false;controls['attachments:read'].checked=false;controls['attachments:write'].checked=false;}});
-}
-function permissionForm(p,binding,revoked=false){
-  const form=el('form',null,'binding-form'),duty=el('label','职责说明');
-  const text=el('textarea');text.name='duties';text.maxLength=2400;text.value=binding.duties||'';duty.append(text);
-  const fieldset=el('fieldset',null,'permission-grid');fieldset.append(el('legend','最小必要权限'));
-  const options=[['读取成果','entries:read'],['发布成果','entries:write'],['读取附件','attachments:read'],['上传附件','attachments:write']];
-  for(const [label,value] of options){const wrap=el('label',null,'inline permission-option'),check=el('input');check.type='checkbox';check.name='permission';check.value=value;check.checked=(binding.permissions||[]).includes(value);wrap.append(check,document.createTextNode(label));fieldset.append(wrap);}
-  permissionDependencies(fieldset);
-  const save=el('button',revoked?'保存并恢复绑定':'保存绑定');save.className='primary';form.append(duty,fieldset,save);
-  form.addEventListener('submit',e=>{e.preventDefault();action(save,async()=>{const values=new FormData(form);await api(base(p)+'/agents/'+encodeURIComponent(binding.agent_id),'PUT',{duties:values.get('duties'),permissions:values.getAll('permission')});await show(p);inform(revoked?'绑定已恢复。':'绑定权限已更新。');});});
-  return form;
-}
-function workspaceAgentsCard(p,bindings,agents){
-  const pane=card('智能体与空间权限'),assigned=new Set(bindings.map(x=>x.agent_id));
-  if(!bindings.length)pane.append(el('p','此空间尚无全局智能体绑定。身份登记本身不会授予访问权限。','empty'));
-  for(const b of bindings){
-    const row=el('div',null,'binding-row'),head=el('div',null,'split'),name=el('strong',`${b.name||b.slug||b.agent_id} · ${b.slug||b.agent_id}`);
-    const revoked=Boolean(b.revoked_at),disabled=Boolean(b.disabled_at);
-    head.append(name,el('span',revoked?'已撤销':disabled?'身份已停用':'已绑定','pill '+(revoked||disabled?'':'result')));row.append(head);
-    row.append(el('p',b.duties||'未填写职责','meta'),el('p',`权限：${(b.permissions||[]).join('、')||'无'}`,'meta'));
-    if(!disabled){const editor=el('details');editor.append(el('summary',revoked?'恢复或编辑绑定':'编辑职责与权限'),permissionForm(p,b,revoked));row.append(editor);}
-    if(!revoked)row.append(button('撤销此空间绑定',async()=>{if(!confirm(`撤销「${b.name||b.slug}」在此空间的访问？历史成果会保留。`))return;await api(base(p)+'/agents/'+encodeURIComponent(b.agent_id),'DELETE',{});await show(p);inform('空间绑定已撤销。');},'quiet danger'));
-    pane.append(row);
-  }
-  const available=agents.filter(a=>!a.disabled_at&&!assigned.has(a.id));
-  const form=el('form',null,'binding-form new-binding'),who=el('label','添加已登记智能体'),select=el('select');select.name='agent_id';select.required=true;
-  const empty=el('option',available.length?'选择智能体':'没有可绑定的启用身份');empty.value='';empty.disabled=true;empty.selected=true;select.append(empty);
-  for(const a of available){const opt=el('option',`${a.name} · ${a.slug}`);opt.value=a.id;select.append(opt);}who.append(select);
-  const duties=el('label','职责说明'),description=el('textarea');description.name='duties';description.maxLength=2400;description.placeholder='描述此智能体在当前空间中的职责';duties.append(description);
-  const fieldset=el('fieldset',null,'permission-grid');fieldset.append(el('legend','最小必要权限'));
-  for(const [label,value] of [['读取成果','entries:read'],['发布成果','entries:write'],['读取附件','attachments:read'],['上传附件','attachments:write']]){const wrap=el('label',null,'inline permission-option'),check=el('input');check.type='checkbox';check.name='permission';check.value=value;wrap.append(check,document.createTextNode(label));fieldset.append(wrap);}
-  permissionDependencies(fieldset);
-  const add=el('button',available.length?'创建空间绑定':'暂无可添加的智能体');add.className='primary';add.disabled=!available.length;form.append(who,duties,fieldset,add);
-  form.addEventListener('submit',e=>{e.preventDefault();action(add,async()=>{const values=new FormData(form);await api(base(p)+'/agents/'+encodeURIComponent(values.get('agent_id')),'PUT',{duties:values.get('duties'),permissions:values.getAll('permission')});await show(p);inform('空间绑定已创建。');});});
-  const details=el('details');details.append(el('summary','＋ 添加智能体绑定'),form);pane.append(details);return pane;
-}
-function credentialDialog(key){
-  const apiText=key.api_url+'\nAuthorization: Bearer '+key.token,mcpText=key.mcp_url+'\nAuthorization: Bearer '+key.token,copyStatus=el('p','','copy-status');copyStatus.setAttribute('aria-live','polite');
-  dialog('全局密钥 · 仅此一次显示',[el('p','请立即保存此密钥。页面关闭后无法再次读取；轮换会使之前的全局密钥立即失效。'),el('strong','HTTP API'),code(apiText),button('复制 HTTP API',async()=>{try{await copyText(apiText);copyStatus.textContent='HTTP API 配置已复制。';}catch(e){copyStatus.textContent=e.message;}}),el('strong','MCP · 带请求头'),code(mcpText),button('复制 MCP 配置',async()=>{try{await copyText(mcpText);copyStatus.textContent='MCP 配置已复制。';}catch(e){copyStatus.textContent=e.message;}}),copyStatus]);
-}
-async function showAgents(agentId=null){
-  const mine=++generation;page='agents';$('agents-link').setAttribute('aria-current','true');for(const b of $('projects').children)b.setAttribute('aria-current','false');root.setAttribute('aria-busy','true');root.replaceChildren(card('正在载入智能体目录'));
-  try{
-    const {agents}=await api('/admin/agents');const detail=agentId?await api('/admin/agents/'+encodeURIComponent(agentId)):null;if(mine!==generation)return;
-    const top=el('div',null,'top'),heading=el('div');heading.append(el('p','GLOBAL / AGENTS','eyebrow'),el('h1',detail?detail.agent.name:'全局智能体目录'),el('p','身份只登记一次；必须逐空间绑定最小权限后才能访问数据。','sub'));
-    const controls=el('div',null,'actions');controls.append(button('返回工作空间',()=>project?show(project):load()));top.append(heading,controls);
-    const columns=el('div',null,'columns'),left=el('div',null,'stack'),right=el('div',null,'stack'),directory=card(`已登记身份 · ${agents.length}`);
-    if(!agents.length)directory.append(el('p','尚未登记全局智能体。','empty'));
-    for(const a of agents){const row=el('div',null,'agent-row'),line=el('div',null,'split');line.append(button(a.name,()=>showAgents(a.id),''),el('span',a.disabled_at?'已停用':'启用','pill '+(a.disabled_at?'':'result')));row.append(line,el('p',`${a.slug} · ${a.id}`,'meta'),el('p',a.key_expires_at?`密钥有效期至 ${date(a.key_expires_at)}`:'尚无有效密钥','meta'));directory.append(row);}
-    left.append(directory);
-    const create=card('登记新身份'),form=el('form'),slugField=input('全局标识','slug','researcher'),nameField=input('显示名称','name','情报研究员'),desc=el('label','简介'),descInput=el('textarea');descInput.name='description';descInput.maxLength=1200;desc.append(descInput);slugField.querySelector('input').pattern='[a-z0-9][a-z0-9-]{0,47}';slugField.querySelector('input').title='仅使用小写字母、数字和连字符，且以字母或数字开头。';nameField.querySelector('input').maxLength=90;const createButton=el('button','登记智能体');createButton.className='primary';form.append(slugField,nameField,desc,createButton);
-    submit(form,async values=>{const result=await api('/admin/agents','POST',{slug:values.get('slug'),name:values.get('name'),description:values.get('description')});await showAgents(result.id);inform('智能体已登记；请在需要访问的空间单独配置绑定。');});create.append(form);right.append(create);
-    if(detail){
-      const a=detail.agent,cardDetail=card('身份管理'),activeKey=detail.keys.find(k=>!k.revoked),status=el('p',a.disabled_at?'身份已停用':activeKey?`身份已启用 · 密钥到期 ${date(activeKey.expires_at)}`:'身份已启用 · 尚无有效密钥','sub');
-      cardDetail.append(el('p',`${a.slug} · ${a.id}`,'meta'),el('p',a.description||'未填写简介','sub'),status);
-      const issueForm=el('form',null,'issue-form'),expires=el('label','密钥有效期（天）'),days=el('select');days.name='expires_in_days';for(const value of [30,90,180,365]){const opt=el('option',String(value));opt.value=String(value);if(value===90)opt.selected=true;days.append(opt);}expires.append(days);const issue=el('button',a.disabled_at?'启用身份后签发密钥':activeKey?'轮换并签发新密钥':'签发全局密钥');issue.className='primary';issue.disabled=Boolean(a.disabled_at);issueForm.append(expires,issue);issueForm.addEventListener('submit',e=>{e.preventDefault();action(issue,async()=>{if(activeKey&&!confirm('轮换密钥会立即撤销旧密钥，是否继续？'))return;const value=await api('/admin/agents/'+encodeURIComponent(a.id)+'/key','POST',{expires_in_days:Number(days.value)});credentialDialog(value);await showAgents(a.id);});});cardDetail.append(issueForm);
-      const actions=el('div',null,'actions');actions.append(button(a.disabled_at?'启用身份':'停用身份',async()=>{const operation=a.disabled_at?'enable':'disable';if(operation==='disable'&&!confirm('停用会立即撤销当前密钥，但保留空间绑定。继续？'))return;await api('/admin/agents/'+encodeURIComponent(a.id)+'/'+operation,'POST',{});await showAgents(a.id);inform(operation==='disable'?'智能体已停用。':'智能体已启用；需重新签发密钥。');},a.disabled_at?'primary':'quiet danger'));if(activeKey)actions.append(button('全局撤销密钥',async()=>{if(!confirm('立即撤销此智能体的全局密钥？'))return;await api('/admin/agents/'+encodeURIComponent(a.id)+'/revoke','POST',{});await showAgents(a.id);inform('全局密钥已撤销。');},'quiet danger'));cardDetail.append(actions);
-      const bindings=card('工作空间绑定');if(!detail.bindings.length)bindings.append(el('p','尚未绑定任何空间。','empty'));for(const b of detail.bindings){const row=el('div',null,'binding-row');row.append(el('strong',`${b.project} · ${b.revoked_at?'已撤销':'已绑定'}`),el('p',b.duties||'未填写职责','meta'),el('p',`权限：${b.permissions.join('、')||'无'}`,'meta'),button('在此空间管理',()=>show(b.project)));bindings.append(row);}
-      const events=card('最近管理事件');for(const event of detail.events.slice(0,8))events.append(el('p',`${event.action} · ${event.project||'全局'} · ${date(event.created_at)}`,'meta'));
-      right.append(cardDetail,bindings,events);
-    }
-    columns.append(left,right);root.replaceChildren(top,columns);
-  }catch(e){if(mine!==generation)return;const failed=card('暂时无法载入智能体目录');failed.append(el('p','连接遇到问题，请检查服务后重试。','sub'),button('重试',()=>showAgents(agentId),'primary'));root.replaceChildren(failed);throw e;}
-  finally{if(mine===generation)root.removeAttribute('aria-busy');}
-}
-$('agents-link').onclick=()=>action($('agents-link'),()=>showAgents());
-function input(label,name,placeholder=''){const w=el('label',label);const i=el('input');i.name=name;i.required=true;i.placeholder=placeholder;w.append(i);return w;}
-function item(x,p){
-  const n=el('div',null,'feed-row'),h=el('div',null,'split');
-  h.append(button(x.title,()=>detail(x.id,p),''),pill(x.status));n.append(h,el('div',`${author(x)} · ${x.job} · ${date(x.created_at)} · #${x.id}`,'meta'));
-  if(x.content)n.append(el('p',x.content.slice(0,140)+(x.content.length>140?'…':'')));
-  if(x.file_name||(x.input_ids||[]).length)n.append(el('div',`${x.file_name?'附件 · ':''}${(x.input_ids||[]).length?`引用 ${(x.input_ids||[]).length} 条`:''}`,'meta'));
-  return n;
-}
-function loadingCard(p){const c=card('正在打开项目');c.classList.add('loading-card');c.setAttribute('role','status');c.append(el('p',`正在载入「${p}」的项目动态与角色信息…`,'sub'));return c;}
-function errorCard(p){const c=card('暂时无法载入项目');c.append(el('p','连接遇到问题，请检查服务后重试。','sub'),button('重试',()=>show(p),'primary'));return c;}
-async function show(p){
-  page='workspace';$('agents-link').setAttribute('aria-current','false');
-  const mine=++generation;project=p;
-  for(const b of $('projects').children)b.setAttribute('aria-current',String(b.dataset.project===p));
-  root.setAttribute('aria-busy','true');root.replaceChildren(loadingCard(p));
-  try{
-    const [data,bindingData,agentData]=await Promise.all([api(base(p)),api(base(p)+'/agents'),api('/admin/agents')]);if(mine!==generation)return;const {roles,items,keys}=data;
-    const top=el('div',null,'top'),title=el('div'),controls=el('div',null,'actions');
-    title.append(el('p','PROJECT / '+p,'eyebrow'),el('h1',data.project.name));
-    if(data.project.description)title.append(el('p',data.project.description,'sub'));
-    controls.append(button('刷新',()=>show(p)),button('删除项目',async()=>{if(!confirm(`把「${data.project.name}」移入回收站？项目的所有接入密钥会失效，历史记录和附件会保留。`))return;await api(base(p)+'/archive','POST',{});await load();inform('项目已移入回收站。');},'quiet danger'));
-    top.append(title,controls);
-    const stats=el('div',null,'stats');
-    for(const [n,t] of [[roles.length,'项目角色'],[roles.filter(r=>!r.last_at).length,'从未交班'],[data.review_count,'待确认记录']]){const s=el('div',null,'card stat');s.append(el('strong',n),el('small',t));stats.append(s);}
-    const columns=el('div',null,'columns'),left=el('div',null,'stack'),right=el('div',null,'stack');
-    const feed=card('项目动态'),state=viewState[p]||(viewState[p]={status:'',query:''}),tools=el('div',null,'feed-tools'),searchWrap=el('label',null,'feed-search'),search=el('input');
-    search.type='search';search.placeholder='搜索标题、正文、角色…';search.value=state.query;search.setAttribute('aria-label','搜索交班记录');searchWrap.append(search);
-    const filter=el('select');filter.setAttribute('aria-label','筛选状态');
-    for(const [k,t] of [['','全部状态'],...Object.entries(states)]){const o=el('option',t);o.value=k;filter.append(o);}filter.value=state.status;
-    const stream=el('div'),count=el('p',null,'feed-count');count.setAttribute('aria-live','polite');count.setAttribute('aria-atomic','true');
-    function fill(){
-      state.status=filter.value;state.query=search.value;
-      const q=state.query.trim().toLocaleLowerCase();
-      const matched=items.filter(x=>(!filter.value||x.status===filter.value)&&(!q||[x.title,x.content,x.role,x.agent_name,x.agent_id,x.job,x.run_id].some(v=>String(v||'').toLocaleLowerCase().includes(q))));
-      count.textContent=`显示 ${matched.length} / ${items.length} 条`;
-      stream.replaceChildren(...(matched.length?matched.map(x=>item(x,p)):[el('p',items.length?'没有符合条件的记录。':'暂无交班记录。','empty')]));
-    }
-    filter.onchange=fill;search.addEventListener('input',fill);fill();
-    tools.append(searchWrap,filter);feed.append(tools,count,stream);
-    if(data.has_more)feed.append(el('p','这里只搜索和筛选最新 30 条；Agent 可通过 API 分页读取完整历史。','meta'));
-    left.append(feed);
-    const rcard=card('项目角色');if(!roles.length)rcard.append(el('p','先添加一个角色，再给它创建接入密钥。','empty'));
-    for(const r of roles){
-      const row=el('div',null,'role'),line=el('div',null,'split');line.append(el('strong',r.name),pill(r.last_status));
-      row.append(line,el('div',`${r.slug} · ${r.write_access?'读写':'只读'} · ${date(r.last_at)}`,'meta'));
-      row.append(button('签发接入密钥',async()=>{
-        const key=await api(base(p)+'/keys','POST',{role:r.slug}),template={mcpServers:{'project-relay':{type:'http',url:key.url_only}}};
-        const copyStatus=el('p','','copy-status');copyStatus.setAttribute('aria-live','polite');
-        const apiText=key.api_url+'\nAuthorization: Bearer '+key.token,mcpText=key.mcp_url+'\nAuthorization: Bearer '+key.token,mcpConfig=JSON.stringify(template,null,2);
-        dialog('接入凭据 · 仅此一次显示',[
-          el('p','优先使用 API 或带 Authorization 的 MCP；只收 URL 的平台可以用下方链接。完整链接等同密码，请妥善保管。'),
-          el('strong','HTTP API'),code(apiText),button('复制 HTTP API',async()=>{try{await copyText(apiText);copyStatus.textContent='HTTP API 配置已复制。';}catch(e){copyStatus.textContent=e.message;}}),
-          el('strong','MCP · 带请求头'),code(mcpText),button('复制 MCP 配置',async()=>{try{await copyText(mcpText);copyStatus.textContent='MCP 配置已复制。';}catch(e){copyStatus.textContent=e.message;}}),
-          el('strong','MCP · 只填 URL'),code(mcpConfig),copyStatus
-        ]);await show(p);
-      }));
-      row.append(button('删除角色',async()=>{if(!confirm(`把「${r.name}」移入回收站？此角色的密钥会失效，之前交班的内容仍留在项目里。`))return;await api(base(p)+'/roles/'+encodeURIComponent(r.slug)+'/archive','POST',{});await show(p);inform('角色已移入回收站。');},'quiet danger'));
-      rcard.append(row);
-    }
-    const dead=data.archived_roles||[];if(dead.length)rcard.append(trashList('角色回收站',dead,async x=>{await api(base(p)+'/roles/'+encodeURIComponent(x.slug)+'/restore','POST',{});await show(p);inform('角色已恢复；接入需重新签发密钥。');}));
-    const add=el('details');add.append(el('summary','＋ 添加角色'));const rf=el('form'),write=el('label',null,'inline'),cb=el('input');
-    cb.type='checkbox';cb.name='write';cb.checked=true;write.append(cb,document.createTextNode('允许上传结果'));
-    rf.append(input('角色名称','name','情报员'),input('角色标识','slug','scout'),el('small','仅使用小写字母、数字和连字符；以字母或数字开头。','form-hint'),write,el('button','添加角色'));
-    rf.elements.slug.pattern='[a-z0-9][a-z0-9-]{0,47}';rf.elements.slug.title='仅使用小写字母、数字和连字符，且以字母或数字开头。';rf.elements.name.maxLength=90;
-    submit(rf,async f=>{await api(base(p)+'/roles','POST',{name:f.get('name'),slug:f.get('slug'),write_access:f.has('write')});await show(p);inform('已添加角色');});add.append(rf);rcard.append(add);right.append(rcard);
-    right.append(workspaceAgentsCard(p,bindingData.bindings,agentData.agents));
-    const ks=card('接入密钥');if(!keys.length)ks.append(el('p','暂未签发。','empty'));
-    for(const k of keys){const row=el('div',null,'key-row'),line=el('div',null,'split'),b=button('撤销',async()=>{if(!confirm(`撤销 ${k.role} 的密钥 ${k.id.slice(0,8)}？`))return;await api(base(p)+'/keys/'+k.id+'/revoke','POST',{});await show(p);inform('已撤销密钥');});line.append(el('span',`${k.role} · ${k.id.slice(0,8)}`),b);row.append(line,el('small',date(k.created_at)));ks.append(row);}right.append(ks);
-    columns.append(left,right);root.replaceChildren(top,stats,columns);
-  }catch(e){
-    if(mine!==generation)return;
-    root.replaceChildren(errorCard(p));throw e;
-  }finally{if(mine===generation)root.removeAttribute('aria-busy');}
-}
-function trashList(label,items,restore){
-  const group=el('details',null,'trash');group.append(el('summary',`${label}（${items.length}）`));
-  if(label==='项目回收站'||label==='角色回收站')group.append(el('p','历史交班保留；旧密钥已失效，恢复后需重新签发。','trash-note'));
-  for(const x of items){const row=el('div',null,'key-row split');row.append(el('span',x.name),button('恢复 '+x.name,()=>restore(x)));group.append(row);}return group;
-}
+function uuid(){return globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);}
+async function api(path,method='GET',data){const opt={method,credentials:'same-origin',headers:{}};if(data!==undefined){opt.body=JSON.stringify(data);opt.headers['Content-Type']='application/json';}let r;try{r=await fetch(path,opt);}catch{throw new Error('网络连接失败，请检查服务后重试。');}let result;try{result=await r.json();}catch{throw new Error(`服务暂时无法读取响应（HTTP ${r.status}），请稍后重试。`);}if(!r.ok){const e=new Error(result.error||`请求失败（HTTP ${r.status}）`);e.status=r.status;throw e;}return result;}
+function inform(text='',bad=false){$('notice').hidden=true;if(!text)return;if($('desk').hidden){$('notice').textContent=text;$('notice').hidden=false;$('notice').classList.toggle('err',bad);return;}const stack=$('toast-container');while(stack.children.length>=3)stack.firstElementChild.remove();const n=el('div',null,'toast'+(bad?' err':''));n.setAttribute('role',bad?'alert':'status');n.append(el('span',null,'status-dot'),el('span',text));stack.append(n);setTimeout(()=>n.remove(),bad?6500:3500);if(bad&&modal.open){let f=$('modal-content').querySelector('.form-error');if(!f){f=el('p',null,'form-error');f.setAttribute('role','alert');$('modal-content').append(f);}f.textContent=text;}}
+async function action(n,fn){if(n.disabled)return;n.disabled=true;try{await fn();}catch(e){if(e.status===401&&n.dataset.login!=='yes')auth(false);inform(e.message,true);}finally{n.disabled=false;}}
+function submit(form,fn,login=false){form.addEventListener('submit',e=>{e.preventDefault();const b=form.querySelector('button[type="submit"],button:not([type])');if(login)b.dataset.login='yes';action(b,()=>fn(new FormData(form)));});}
+function auth(ok){$('gate').hidden=ok;$('desk').hidden=!ok;$('logout').hidden=!ok;document.body.dataset.auth=String(ok);if(!ok){generation++;detailGeneration++;project=null;projectData=null;projectList=[];agentCatalog=[];currentMembers=[];selectedAgent=null;page='workspace';root.replaceChildren();$('projects').replaceChildren();$('agent-count').textContent='0';$('agents-link').setAttribute('aria-current','false');$('project-trash')?.remove();closeModal();closeCommand();closeDrawer();setSidebar(false);$('toast-container').replaceChildren();setBreadcrumb();}}
+function setSidebar(open){const active=open&&mobile.matches&&!$('desk').hidden;document.body.classList.toggle('sidebar-open',active);document.body.dataset.sidebarOpen=String(active);$('mobile-backdrop').hidden=!active;$('mobile-menu').setAttribute('aria-expanded',String(active));$('sidebar').inert=mobile.matches&&!active;document.querySelector('.app-main').inert=active;if(active)$('mobile-close').focus();}
+$('mobile-menu').addEventListener('click',()=>setSidebar(true));$('mobile-close').addEventListener('click',()=>{setSidebar(false);$('mobile-menu').focus();});$('mobile-backdrop').addEventListener('click',()=>{setSidebar(false);$('mobile-menu').focus();});mobile.addEventListener('change',()=>setSidebar(false));
+function applyTheme(key,announce=true){theme=Object.hasOwn(themes,key)?key:'violet';document.documentElement.dataset.theme=theme;document.querySelector('meta[name="theme-color"]').content={violet:'#08090f',cyan:'#050b14',amber:'#0b0a09',light:'#f4f6fb'}[theme];for(const n of $('theme-switcher').querySelectorAll('[data-theme]'))n.setAttribute('aria-pressed',String(n.dataset.theme===theme));try{localStorage.setItem('relay-theme',theme);}catch{}if(announce)inform(`已切换至「${themes[theme]}」视觉色系`);}
+for(const n of $('theme-switcher').querySelectorAll('[data-theme]'))n.addEventListener('click',()=>applyTheme(n.dataset.theme));try{theme=localStorage.getItem('relay-theme')||theme;}catch{}applyTheme(theme,false);
+function restoreProjectForm(){const f=$('project-form');if(f&&$('modal-content').contains(f))$('new-project').append(f);}
+function closeModal(){if(modal.open)modal.close();restoreProjectForm();$('modal-content').replaceChildren();modalRevision++;}
+function openModal(title,children){closeCommand();closeDrawer();restoreProjectForm();modalRevision++;modalTrigger=document.activeElement;$('modal-title').textContent=title;$('modal-content').replaceChildren(...children);if(!modal.open)modal.showModal();$('modal-content').querySelector('input:not([type="checkbox"]),textarea,select')?.focus();}
+modal.addEventListener('close',()=>{if(modal.open)return;restoreProjectForm();$('modal-content').replaceChildren();if(modalTrigger?.isConnected&&!modalTrigger.closest('[hidden]'))modalTrigger.focus();modalTrigger=null;});modal.querySelector('[data-close-modal]').addEventListener('click',closeModal);
+function backdropClose(n,close){n.addEventListener('click',e=>{if(e.target!==n)return;const r=n.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close();});}
+backdropClose(modal,closeModal);backdropClose(drawer,closeDrawer);backdropClose(command,closeCommand);
+function confirmAction(title,description,fn,label='确认'){const a=el('div',null,'dialog-actions');a.append(button('取消',closeModal),button(label,async()=>{const version=modalRevision;await fn();if(version===modalRevision)closeModal();},'primary danger'));openModal(title,[el('p',description,'sub'),a]);}
+function input(label,name,placeholder='',o={}){const w=el('label',label),n=el(o.multiline?'textarea':'input');n.name=name;n.required=o.required!==false;n.placeholder=placeholder;if(o.maxLength)n.maxLength=o.maxLength;if(o.value!==undefined)n.value=o.value;if(o.pattern){n.pattern=o.pattern;n.title='使用字母、数字和允许的分隔符。';}if(o.multiline)n.rows=o.rows||3;w.append(n);return w;}
+function selectField(label,name,options){const w=el('label',label),s=el('select');s.name=name;s.required=true;for(const [value,text] of options){const n=el('option',text);n.value=value;s.append(n);}w.append(s);return w;}
+function formActions(text='保存'){const a=el('div',null,'dialog-actions'),s=el('button',text,'primary');s.type='submit';a.append(button('取消',closeModal),s);return a;}
+const slugPattern='[a-z0-9][a-z0-9\\-]{0,47}';
+function openCreateProject(){setSidebar(false);openModal('新建协作项目',[$('project-form')]);}
+$('create-project-trigger').addEventListener('click',openCreateProject);
+function setBreadcrumb(name=null,slug=null){const n=$('header-breadcrumb');n.replaceChildren(el('span','工作空间','breadcrumb-root'));if(name)n.append(el('span','/','breadcrumb-divider'),el('span',name,'breadcrumb-current'));if(slug)n.append(el('span',slug,'tag'));}
+function updateNavigation(){$('agents-link').setAttribute('aria-current',String(page==='agents'));for(const n of $('projects').children)n.setAttribute('aria-current',String(page==='workspace'&&n.dataset.project===project));$('agent-count').textContent=String(agentCatalog.length);}
+function renderProjects(archived=[]){const nav=$('projects');nav.replaceChildren();$('project-trash')?.remove();for(const x of projectList){const b=button('',()=>show(x.slug),'nav');b.replaceChildren(el('span',null,'project-dot'),el('span',x.name,'project-name'),el('span',x.slug,'project-slug'));b.dataset.project=x.slug;b.setAttribute('title',`${x.name} · ${x.slug}`);nav.append(b);}updateNavigation();if(archived.length){const g=trashList('项目回收站',archived,async x=>{await api(base(x.slug)+'/restore','POST',{});await load(x.slug);inform('项目已恢复；接入需重新签发密钥。');});g.id='project-trash';$('new-project').after(g);}}
 async function load(preferred=project){
-  try{
-    const data=await api('/admin/projects');auth(true);const nav=$('projects');nav.replaceChildren();$('project-trash')?.remove();
-    const archived=data.archived_projects||[];
-    if(archived.length){const group=trashList('项目回收站',archived,async x=>{await api(base(x.slug)+'/restore','POST',{});await load(x.slug);inform('项目已恢复；接入需重新签发密钥。');});group.id='project-trash';$('new-project').after(group);}
-    const p=data.projects.find(x=>x.slug===preferred)||data.projects[0];
-    for(const x of data.projects){const b=button(x.name,()=>show(x.slug),'nav');b.dataset.project=x.slug;nav.append(b);}
-    if(p)await show(p.slug);else{generation++;project=null;const n=card('从第一个项目开始');n.append(el('p','建一个项目，给智能体分角色。它们每天照常运行，完成后把产出交到这里。'));root.replaceChildren(n);}
-  }catch(e){if(e.status===401)auth(false);if(e.status!==401)inform(e.message,true);throw e;}
+  const mine=++generation;let data;
+  try{data=await api('/admin/projects');}catch(e){if(mine!==generation)return;if(e.status===401)auth(false);else inform(e.message,true);throw e;}
+  if(mine!==generation)return;auth(true);projectList=data.projects;renderProjects(data.archived_projects||[]);setSidebar(false);
+  const p=projectList.find(x=>x.slug===preferred)||projectList[0];if(p)return show(p.slug);
+  project=null;projectData=null;page='workspace';updateNavigation();setBreadcrumb('开始协作');
+  const n=card('从第一个项目开始');n.append(empty('创建你的协作空间','配置角色与智能体，开始记录每一次交班。',[button('新建项目',openCreateProject,'primary','plus')]));root.replaceChildren(n);
+  const agents=await api('/admin/agents');if(mine===generation){agentCatalog=agents.agents;updateNavigation();}
 }
+function loadingCard(name){const n=card('正在载入');n.classList.add('loading-card');n.setAttribute('role','status');n.append(el('p',`正在同步${name}…`,'sub'));return n;}
+function pageError(name,retry){const n=card(`暂时无法载入${name}`);n.append(el('p','连接遇到问题，请检查服务后重试。','sub'),button('重试',retry,'primary'));return n;}
+async function show(p,o={}){if(project!==p||page!=='workspace')closeDrawer();page='workspace';selectedAgent=null;project=p;projectData=null;const mine=++generation;updateNavigation();setSidebar(false);setBreadcrumb(projectList.find(x=>x.slug===p)?.name||p,p);root.setAttribute('aria-busy','true');if(!o.quiet)root.replaceChildren(loadingCard('项目动态与权限'));try{const [data,bindingData,agents,members]=await Promise.all([api(base(p)),api(base(p)+'/agents'),api('/admin/agents'),api(base(p)+'/members')]);if(mine!==generation)return;projectData=data;agentCatalog=agents.agents;currentMembers=members.members;updateNavigation();setBreadcrumb(data.project.name,p);renderProject(p,data,bindingData.bindings,agents.agents,!o.quiet);}catch(e){if(mine!==generation)return;root.replaceChildren(pageError('项目',()=>show(p)));throw e;}finally{if(mine===generation)root.removeAttribute('aria-busy');}}
+async function refresh(){$('refresh').classList.add('is-syncing');try{if(page==='agents')await showAgents(selectedAgent);else if(project)await show(project,{quiet:true});else await load();inform('已同步最新项目动态与权限状态');}finally{$('refresh').classList.remove('is-syncing');}}
+$('refresh').addEventListener('click',()=>action($('refresh'),refresh));
+function stat(title,value,note,symbol,progress=0,warning=false){const n=el('div',null,'card stat spotlight-card'+(warning?' warning':'')),top=el('div',null,'stat-top'),glyph=el('span',null,'stat-icon');glyph.append(icon(symbol));top.append(el('span',title),glyph);const line=el('div',null,'stat-value'),number=el('strong',value);number.dataset.countTarget=String(value);line.append(number,el('span',note,'stat-note'));const track=el('div',null,'stat-track'),bar=el('div',null,'stat-bar');bar.style.width=`${Math.min(100,Math.max(0,progress))}%`;track.setAttribute('aria-hidden','true');track.append(bar);n.append(top,line,track);return n;}
+function animateCounters(){if(reducedMotion.matches)return;for(const n of root.querySelectorAll('[data-count-target]')){const target=Number(n.dataset.countTarget),start=performance.now();const step=now=>{if(!n.isConnected)return;const p=Math.min((now-start)/520,1);n.textContent=String(Math.round(target*(1-Math.pow(1-p,4))));if(p<1)requestAnimationFrame(step);};requestAnimationFrame(step);}}
+function renderProject(p,data,bindings,agents,entrance=true){const top=el('div',null,'top'),heading=el('div'),controls=el('div',null,'actions');heading.append(el('p','PROJECT / '+p,'eyebrow'),el('h1',data.project.name),el('p',data.project.description||'汇集产出、分配任务，接好协作的下一棒。','sub'));controls.append(button('新增动态',()=>openNewEntry(p,data.roles),'primary','plus'),button('删除项目',()=>confirmAction(`删除「${data.project.name}」？`,'项目将移入回收站，接入密钥和空间绑定立即失效。历史动态与附件会保留。',async()=>{await api(base(p)+'/archive','POST',{});await load();inform('项目已移入回收站。');},'移入回收站'),'quiet danger','trash'));top.append(heading,controls);const total=data.entry_count??data.items.length,pending=data.review_count,stats=el('div',null,'stats');stats.append(stat('项目角色',data.roles.length,data.roles.length?`已签发 ${data.keys.length} 个密钥`:'暂未配置协作角色','users',data.roles.length?100:0),stat('累计交班记录',total,data.items.length?`最近 ${date(data.items[0].created_at)}`:'等待第一份产出','activity',total?data.items.length/total*100:0),stat('待确认记录',pending,pending?'等待接班人复核':'当前无积压确认项','clock',total?pending/total*100:0,pending>0));const columns=el('div',null,'columns'),left=el('div',null,'stack'),right=el('div',null,'stack');left.append(feedCard(p,data));right.append(rolesCard(p,data),workspaceAgentsCard(p,bindings,agents),keysCard(p,data));columns.append(left,right);root.replaceChildren(top,stats,columns);root.classList.toggle('with-entrance',entrance);if(entrance)animateCounters();}
+function feedCard(p,data){
+  const n=el('section',null,'card feed-card'),heading=el('div',null,'feed-heading'),label=el('div',null,'split'),count=el('span',null,'feed-count');count.setAttribute('aria-live','polite');count.setAttribute('aria-atomic','true');label.append(el('h2','项目动态'),count);heading.append(label);
+  const state=viewState[p]||(viewState[p]={status:'',query:'',kind:''}),tabs=el('div',null,'filter-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','筛选状态');const slider=el('span',null,'filter-slider');slider.setAttribute('aria-hidden','true');tabs.append(slider);
+  const filters=[['','全部'],['result','有产出'],['needs_review','待确认'],['confirmed','已确认'],['failed','需介入'],['no_change','无变化']];const buttons=filters.map(([key,text])=>{const b=button(text,()=>{state.status=key;fill();},'filter-tab');b.setAttribute('role','tab');b.dataset.status=key;tabs.append(b);return b;});
+  const toolbar=el('div',null,'feed-toolbar'),searchWrap=el('label',null,'feed-search'),search=el('input');search.type='search';search.placeholder='搜索标题、正文摘要、批次、指定人或领取者…';search.value=state.query;search.setAttribute('aria-label','搜索交班记录');searchWrap.append(icon('search'),search);toolbar.append(searchWrap);
+  const kinds=el('div',null,'feed-type-tabs');kinds.setAttribute('role','group');kinds.setAttribute('aria-label','筛选动态类型');for(const [kind,text] of [['','全部类型'],['output','产出'],['task','任务']]){const b=button(text,()=>{state.kind=kind;fill();},'kind-filter');b.dataset.kind=kind;kinds.append(b);}
+  const stream=el('div',null,'feed-stream');stream.id='entries-list-container';stream.setAttribute('role','tabpanel');
+  function updateSlider(){const b=buttons.find(x=>x.dataset.status===state.status);if(!b?.isConnected)return;slider.style.width=`${b.offsetWidth}px`;slider.style.transform=`translateX(${b.offsetLeft-3}px)`;}
+  function fill(){state.query=search.value;const q=state.query.trim().toLocaleLowerCase();const matched=data.items.filter(x=>(!state.status||displayStatus(x)===state.status)&&(!state.kind||(x.kind||'output')===state.kind)&&(!q||[x.title,x.content,x.role,x.agent_name,x.agent_id,x.job,x.run_id,x.assignee_name,x.assignee_id,x.claimed_by_name,x.claimed_by_id].some(v=>String(v||'').toLocaleLowerCase().includes(q))));count.textContent=`显示 ${matched.length} / ${data.items.length} 条`;for(const b of buttons){const active=b.dataset.status===state.status;b.setAttribute('aria-selected',String(active));b.tabIndex=active?0:-1;}for(const b of kinds.children)b.setAttribute('aria-pressed',String(b.dataset.kind===(state.kind||'')));stream.replaceChildren(...(matched.length?matched.map(x=>entryCard(x,p)):[empty(data.items.length?'没有找到匹配的交班动态':'暂无交班记录',data.items.length?'试试其他关键词，或切换类型与状态筛选。':'新增一份产出或任务，开始项目协作。',data.items.length?[button('清除筛选',()=>{state.status='';state.kind='';search.value='';fill();search.focus();})]:[])]));requestAnimationFrame(updateSlider);}
+  tabs.addEventListener('keydown',e=>{const i=buttons.indexOf(document.activeElement);if(i<0||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const next=e.key==='Home'?0:e.key==='End'?buttons.length-1:(i+(e.key==='ArrowRight'?1:-1)+buttons.length)%buttons.length;state.status=buttons[next].dataset.status;fill();buttons[next].focus();buttons[next].scrollIntoView({block:'nearest',inline:'nearest'});});
+  const observer=new ResizeObserver(()=>{if(tabs.isConnected)updateSlider();else observer.disconnect();});observer.observe(tabs);search.addEventListener('input',fill);n.append(heading,tabs,toolbar,kinds,stream);if(data.has_more)n.append(el('p',`当前搜索最新 ${data.items.length} 条，共 ${data.entry_count} 条；更早记录可通过 API 分页读取。`,'feed-history meta'));fill();return n;
+}
+function kindTag(x){return el('span',x.kind==='task'?'任务':'产出','kind-tag '+(x.kind==='task'?'task':'output'));}
+function assigneeLabel(x){return x.assignee_id?`${x.assignee_type==='agent'?'智能体':'角色'} · ${x.assignee_name||x.assignee_id}`:x.kind==='task'?'不指定，允许成员自行领取':'未指定负责人';}
+function claimantLabel(x){return `${x.claimed_by_type==='agent'?'智能体':'角色'} · ${x.claimed_by_name||x.claimed_by_id}`;}
+function claimTag(x){const n=el('span',x.claimed_at?'已领取 · '+(x.claimed_by_name||x.claimed_by_id):'待领取','claim-tag '+(x.claimed_at?'claimed':'available'));if(x.claimed_at)n.title=`${claimantLabel(x)} · ${date(x.claimed_at)}${x.claim_source==='admin'?' · 管理员登记':''}`;return n;}
+function memberLabel(m){return `${m.type==='agent'?'智能体':'角色'} · ${m.name} (@${m.slug})`;}
+function showMemberInfo(n,m){n.replaceChildren();n.hidden=!m;if(!m)return;n.append(el('strong',m.name),el('p','描述：'+(m.description||'未填写描述'),'meta'));if(m.type==='agent')n.append(el('p','项目职责：'+(m.duties||'未填写项目职责'),'meta'));}
+function entryCard(x,p){const row=el('article',null,'feed-row spotlight-card'),avatar=el('div',null,'entry-avatar');avatar.append(icon(x.kind==='task'?'check':x.agent_id?'robot':'user'));const main=el('div',null,'entry-main'),head=el('div',null,'split');head.append(button(x.title,()=>detail(x.id,p),'entry-title'),pill(displayStatus(x)));const meta=el('div',null,'entry-meta meta');meta.append(el('span',author(x)),document.createTextNode(' · '),el('span',x.job,'tag'),document.createTextNode(` · ${date(x.created_at)} · #${x.id}`));const tags=el('div',null,'permission-tags');tags.append(kindTag(x));if(x.assignee_id)tags.append(el('span',(x.kind==='task'?'指定：':'负责人：')+assigneeLabel(x),'assignee-tag'));if(x.kind==='task')tags.append(claimTag(x));const footer=el('div',null,'entry-footer'),files=el('div',null,'entry-attachments');if(x.file_name){const f=el('span','1 个附件','tag');f.prepend(icon('attachment'));files.append(f);}if(x.input_ids?.length)files.append(el('span',`引用 ${x.input_ids.length} 条`,'tag'));const hint=el('span','展开详情','entry-open');hint.append(icon('arrow'));footer.append(files,hint);main.append(head,meta,tags,el('p',x.content||'此动态未填写正文。','entry-preview'),footer);row.append(avatar,main);row.addEventListener('click',e=>{if(!e.target.closest('button,a')&&!getSelection()?.toString())action(head.querySelector('button'),()=>detail(x.id,p));});return row;}
+
+function openAddRole(p=project){
+  if(!p)return openCreateProject();const form=el('form'),write=el('label',null,'inline'),cb=el('input');cb.type='checkbox';cb.name='write';cb.checked=true;write.append(cb,document.createTextNode('允许发布动态与上传附件'));
+  form.append(input('角色名称','name','例如：选品审核员',{maxLength:90}),input('角色标识','slug','例如：hunter-reviewer',{pattern:slugPattern,maxLength:48}),el('p','使用小写字母、数字和连字符，以字母或数字开头。','form-hint'),input('角色描述（可选）','description','描述这个角色的能力、分工与适合领取的任务',{multiline:true,required:false,maxLength:1200}),el('p','描述会随成员查询提供给本项目已授权的智能体。','form-hint'),write,formActions('添加角色'));
+  submit(form,async f=>{await api(base(p)+'/roles','POST',{name:f.get('name').trim(),slug:f.get('slug').trim(),description:f.get('description').trim(),write_access:f.has('write')});closeModal();await show(p);inform('项目角色已添加');});openModal('添加项目角色',[form]);
+}
+function editRoleDescription(p,r){const form=el('form');form.append(input('角色描述','description','描述这个角色的能力、分工与适合领取的任务',{multiline:true,required:false,maxLength:1200,value:r.description||''}),el('p','描述会随成员查询提供给本项目已授权的智能体。','form-hint'),formActions('保存描述'));submit(form,async f=>{await api(base(p)+'/roles/'+encodeURIComponent(r.slug),'PATCH',{description:f.get('description').trim()});closeModal();await show(p);inform('角色描述已更新');});openModal(`编辑角色描述 · ${r.name}`,[form]);}
+function rolesCard(p,data){
+  const n=card('项目角色',[button('添加角色',()=>openAddRole(p),'soft','plus')]);if(!data.roles.length)n.append(empty('尚未配置协作角色','先添加一个角色，再为它签发接入密钥。',[button('创建第一个角色',()=>openAddRole(p),'text-button')]));
+  for(const r of data.roles){const row=el('div',null,'role'),head=el('div',null,'split');head.append(el('strong',r.name),pill(r.last_status));row.append(head,el('p',`${r.slug} · ${r.write_access?'读写':'只读'} · ${date(r.last_at)}`,'meta'));if(r.description)row.append(el('p',r.description,'member-description meta'));const a=el('div',null,'actions');a.append(button('签发接入密钥',()=>issueRoleKey(p,r.slug),'quiet','key'),button('编辑描述',()=>editRoleDescription(p,r)),button('删除角色',()=>confirmAction(`删除「${r.name}」？`,'角色将移入回收站，接入密钥立即失效。过往动态和附件会继续保留。',async()=>{await api(base(p)+'/roles/'+encodeURIComponent(r.slug)+'/archive','POST',{});await show(p);inform('角色已移入回收站。');},'移入回收站'),'quiet danger'));row.append(a);n.append(row);}
+  if(data.archived_roles?.length)n.append(trashList('角色回收站',data.archived_roles,async r=>{await api(base(p)+'/roles/'+encodeURIComponent(r.slug)+'/restore','POST',{});await show(p);inform('角色已恢复；接入需重新签发密钥。');}));return n;
+}
+function integrationGuide(key,global=false){
+  const httpURL=key.http_url||new URL('/connect/'+key.token+'/api/v1',key.api_url).href;
+  const ws=global?'{workspace}':project,scope='/workspaces/'+ws;
+  const lines=[
+    '你已接入「交班 · Project Relay」。这是纯 HTTP 接入，无需 Authorization 请求头。',
+    '授权基础路径：'+httpURL,'该路径包含访问密钥，仅用于此协作任务，请勿公开。',
+    '请求与响应为 JSON；POST 请求使用 Content-Type: application/json。',
+    '先 GET '+httpURL+'/workspaces 发现可访问项目，再把下列 {workspace} 替换成返回的项目 slug。',
+    '完整接口清单（只允许当前凭据已授权的操作）：',
+    'GET '+httpURL+'/endpoints — 查询当前凭据可用接口、权限、字段和示例',
+    'GET '+httpURL+'/me — 查询当前身份',
+    'GET '+httpURL+'/workspaces — 查询可访问项目、职责和权限',
+    'GET '+httpURL+'/workspaces/{workspace} — 查询项目详情',
+    'GET '+httpURL+'/workspaces/{workspace}/members — 查询项目成员、description（描述）和 duties（当前项目职责），用于选择接任务的人',
+    'GET '+httpURL+'/workspaces/{workspace}/entries?after=0&limit=20 — 按游标读取动态（保存 next_after 后再推进游标）',
+    'GET '+httpURL+'/workspaces/{workspace}/entries/{id} — 查询完整动态',
+    'GET '+httpURL+'/workspaces/{workspace}/entries/{id}/file — 下载附件，需要 attachments:read',
+    'POST '+httpURL+'/workspaces/{workspace}/entries — 发布产出或任务，需要 entries:write',
+    'POST '+httpURL+'/workspaces/{workspace}/entries/{id}/claim — 以当前凭据身份领取任务，JSON body 为 {}，需要 entries:write',
+  ];
+  if(!global)lines.push('角色密钥也可直接使用 GET /members、GET/POST /entries、GET /entries/{id}、GET /entries/{id}/file、POST /entries/{id}/claim，均拼在授权基础路径后。');
+  lines.push('发布字段：job、run_id、status、title 必填；content、kind、assignee_type、assignee_id、source_url、input_ids、file_name、file_base64 可选。',
+    'kind 为 output（产出，默认）或 task（任务）；status 为 result（有产出）、needs_review（待确认）、failed（需介入）、no_change（无变化）。',
+    '先调用 members 查看成员描述/项目职责，获取 type 和 id，分别填入 assignee_type、assignee_id；任务指定人选可选，不指定时两项都省略或同时传 null。',
+    '任务发布后为待领取。未指定人选时任一有发布权限的活跃成员可领取；已指定时只有该成员可领取。领取接口按当前凭据识别身份，不接受代填领取者。',
+    '领取成功返回完整动态及 claimed_by_type、claimed_by_id、claimed_by_name、claimed_at、claim_source；重复本人领取幂等，其他成员已领取返回409，指定人选不符返回403。',
+    'MCP 使用 list_members 查看描述与职责，再用 claim_task(id, workspace) 自行领取。领取与确认签收分别记录，不改原正文、作者或状态。',
+    '任务示例：POST '+httpURL+scope+'/entries',
+    JSON.stringify({job:'relay-manual',run_id:'task-001',kind:'task',status:'needs_review',title:'请复核本轮候选方案',content:'请检查证据、补充结论并发布下一条产出。',assignee_type:'agent',assignee_id:'从 members 结果复制真实 id'},null,2),
+    'job/run_id 使用稳定标识重试：同内容返回同一 id，异内容冲突返回409；处理同一任务不要每次生成新的 run_id。',
+    '查询返回的 input_ids 可用于引用前序动态；附件最多2 MB，上传附件还需 attachments:write。',
+    '权限不足403，凭据失效401或路径入口404。密钥撤销、轮换或到期后此路径立即失效。');
+  return lines.join('\n');
+}
+function credentialDialog(key,global=false){
+  const httpURL=key.http_url||new URL('/connect/'+key.token+'/api/v1',key.api_url).href;
+  const feedback=el('p','','copy-status');feedback.setAttribute('aria-live','polite');
+  const copy=(label,text)=>button(label,async()=>{try{await copyText(text);feedback.textContent='已复制，请妥善保存。';}catch(e){feedback.textContent=e.message;}});
+  const guide=integrationGuide(key,global),http=el('section',null,'credential-section');
+  http.append(el('h3','纯 HTTP · 路径授权'),el('p','适用于只能请求 URL、无法设置授权请求头的智能体。密钥已包含在路径中。','sub'),code(httpURL),copy('复制完整 HTTP 接入说明',guide));
+  const endpoints=el('details',null,'integration-guide');endpoints.append(el('summary','查看完整接口清单与任务示例'),code(guide));http.append(endpoints);
+  const apiText=key.api_url+'\nAuthorization: Bearer '+key.token,mcpText=key.mcp_url+'\nAuthorization: Bearer '+key.token;
+  const apiSection=el('section',null,'credential-section');apiSection.append(el('h3','HTTP API · 请求头授权'),code(apiText),copy('复制 HTTP API',apiText));
+  const mcpSection=el('section',null,'credential-section');mcpSection.append(el('h3','MCP · 请求头授权'),code(mcpText),copy('复制 MCP 配置',mcpText));
+  if(!global&&key.url_only){const config=JSON.stringify({mcpServers:{'project-relay':{type:'http',url:key.url_only}}},null,2);mcpSection.append(el('h3','MCP · 只填 URL'),code(config),copy('复制 MCP URL 配置',config));}
+  openModal(global?'全局接入凭据 · 仅此一次显示':'角色接入凭据 · 仅此一次显示',[el('p','请立即保存所需配置，关闭后无法再次读取完整密钥。路径授权链接与密钥具有相同访问能力。','sub'),http,apiSection,mcpSection,feedback]);
+}
+async function issueRoleKey(p,role){const key=await api(base(p)+'/keys','POST',{role});credentialDialog(key);await show(p,{quiet:true});}
+function chooseRoleKey(p=project,data=projectData){if(!p||!data)return;if(!data.roles.length)return openModal('请先添加项目角色',[empty('密钥需要关联到角色','添加协作角色后即可签发 HTTP 和 MCP 接入凭据。',[button('去添加角色',()=>openAddRole(p),'primary')])]);const form=el('form');form.append(selectField('关联角色','role',data.roles.map(r=>[r.slug,`${r.name} · ${r.write_access?'读写':'只读'}`])),el('p','完整密钥及路径授权地址仅在签发后显示一次。','form-hint'),formActions('生成密钥'));submit(form,async f=>issueRoleKey(p,f.get('role')));openModal('签发接入密钥',[form]);}
+function keysCard(p,data){const n=card('接入密钥',[button('签发密钥',()=>chooseRoleKey(p,data),'quiet','key')]);if(!data.keys.length)n.append(empty('暂未签发',data.roles.length?'支持 HTTP 路径授权、请求头授权和 MCP。':'添加项目角色后即可签发接入密钥。'));for(const k of data.keys){const row=el('div',null,'key-row'),h=el('div',null,'split');h.append(el('strong',k.role),button('吊销',()=>confirmAction('吊销接入密钥？',`角色 ${k.role} 的密钥 ${k.id.slice(0,8)} 将立即失效。`,async()=>{await api(base(p)+'/keys/'+k.id+'/revoke','POST',{});await show(p);inform('接入密钥已吊销。');},'确认吊销'),'quiet danger'));row.append(h,el('code','ID '+k.id.slice(0,8),'key-mask'),el('p',`签发于 ${date(k.created_at)} · 完整密钥仅签发时可见`,'meta'));n.append(row);}return n;}
+function permissionFields(checked=[]){const fieldset=el('fieldset',null,'permission-grid'),controls=Object.create(null);fieldset.append(el('legend','空间权限范围'));for(const [value,description] of permissionOptions){const w=el('label',null,'inline permission-option'),cb=el('input'),text=el('span');cb.type='checkbox';cb.name='permission';cb.value=value;cb.checked=checked.includes(value);text.append(el('code',value),el('span',description,'meta'));w.append(cb,text);fieldset.append(w);controls[value]=cb;}controls['entries:write'].addEventListener('change',()=>{if(controls['entries:write'].checked)controls['entries:read'].checked=true;else controls['attachments:write'].checked=false;});controls['attachments:read'].addEventListener('change',()=>{if(controls['attachments:read'].checked)controls['entries:read'].checked=true;});controls['attachments:write'].addEventListener('change',()=>{if(controls['attachments:write'].checked){controls['entries:write'].checked=true;controls['entries:read'].checked=true;}});controls['entries:read'].addEventListener('change',()=>{if(!controls['entries:read'].checked)for(const cb of Object.values(controls))cb.checked=false;});return fieldset;}
+function editBinding(p,b){const form=el('form',null,'binding-form');form.append(input('空间职责','duties','描述这个智能体在当前项目中的职责',{multiline:true,required:false,maxLength:2400,value:b.duties||''}),permissionFields(b.permissions||[]),formActions(b.revoked_at?'保存并恢复绑定':'保存职责与权限'));submit(form,async f=>{await api(base(p)+'/agents/'+encodeURIComponent(b.agent_id),'PUT',{duties:f.get('duties'),permissions:f.getAll('permission')});closeModal();await show(p);inform(b.revoked_at?'空间绑定已恢复。':'职责与权限已更新。');});openModal(`编辑职责与权限 · ${b.name||b.slug}`,[form]);}
+function openBindAgent(p=project,bindings=[],agents=agentCatalog,chosen=null){if(!p)return openCreateProject();const assigned=new Set(bindings.map(b=>b.agent_id)),available=agents.filter(a=>!a.disabled_at&&!assigned.has(a.id));if(!available.length)return openModal('添加智能体绑定',[empty('暂无可添加的智能体','可在目录登记新身份，或恢复已撤销的空间绑定。',[button('查看智能体目录',()=>{closeModal();return showAgents();},'primary')])]);const form=el('form',null,'binding-form new-binding'),who=selectField('选择智能体','agent_id',available.map(a=>[a.id,`${a.name} · ${a.slug}`]));if(chosen)who.querySelector('select').value=chosen;form.append(who,input('空间职责','duties','例如：每日18:00汇总产出报告',{multiline:true,required:false,maxLength:2400}),permissionFields(['entries:read','entries:write']),formActions('确认绑定'));submit(form,async f=>{await api(base(p)+'/agents/'+encodeURIComponent(f.get('agent_id')),'PUT',{duties:f.get('duties'),permissions:f.getAll('permission')});closeModal();await show(p);inform('智能体已绑定至当前项目。');});openModal('绑定智能体到当前项目',[form]);}
+function workspaceAgentsCard(p,bindings,agents){const n=card('智能体与空间权限',[button('添加绑定',()=>openBindAgent(p,bindings,agents),'quiet','plus')]);if(!bindings.length)n.append(empty('尚未绑定智能体','从目录添加智能体，为它配置空间职责与权限。'));for(const b of bindings){const row=el('div',null,'binding-row spotlight-card'),h=el('div',null,'split'),info=el('div',null,'agent-info'),avatar=el('div',null,'agent-avatar'),text=el('div');avatar.append(icon('robot'));text.append(el('strong',b.name||b.slug),el('p','@'+(b.slug||b.agent_id),'meta'));info.append(avatar,text);h.append(info,el('span',b.revoked_at?'已撤销':b.disabled_at?'身份已停用':'已绑定','pill '+(b.revoked_at||b.disabled_at?'':'bound')));const tags=el('div',null,'permission-tags');for(const value of b.permissions||[])tags.append(el('code',value,'permission-tag'));if(!tags.children.length)tags.append(el('span','无读写权限','meta'));row.append(h);const description=agents.find(a=>a.id===b.agent_id)?.description;if(description)row.append(el('p','简介：'+description,'member-description meta'));row.append(el('p','职责：'+(b.duties||'未填写职责'),'binding-duty meta'),el('p',`已授权范围（${b.permissions.length}）`,'meta'),tags);const a=el('div',null,'actions');if(!b.disabled_at)a.append(button(b.revoked_at?'恢复或编辑绑定':'编辑职责与权限',()=>editBinding(p,b)));if(!b.revoked_at)a.append(button('撤销绑定',()=>confirmAction(`撤销「${b.name||b.slug}」的绑定？`,'该智能体将立即失去本项目的访问权限，已发布的动态会继续保留。',async()=>{await api(base(p)+'/agents/'+encodeURIComponent(b.agent_id),'DELETE',{});await show(p);inform('空间绑定已撤销。');},'确认撤销'),'quiet danger'));row.append(a);n.append(row);}return n;}
+
+function openNewEntry(p=project,roles=projectData?.roles){
+  if(!p)return openCreateProject();if(!roles)return;const writable=roles.filter(r=>r.write_access);
+  if(!writable.length)return openModal('请先配置发布角色',[empty('需要一个可发布动态的角色','手工动态将署名到所选项目角色，方便追溯协作来源。',[button('添加项目角色',()=>openAddRole(p),'primary')])]);
+  const runId='manual-'+uuid(),form=el('form'),grid=el('div',null,'form-grid');
+  const kind=selectField('动态类型','kind',[['output','产出'],['task','任务']]),status=selectField('记录状态','status',[['result','有产出'],['needs_review','待确认'],['failed','需介入'],['no_change','无变化']]);
+  const assignee=selectField('负责人（可选）','assignee',[['','暂不指定']]),selected=assignee.querySelector('select'),memberInfo=el('div',null,'member-preview');
+  selected.required=false;memberInfo.hidden=true;memberInfo.setAttribute('aria-live','polite');
+  function syncAssignees(){const task=kind.querySelector('select').value==='task',previous=selected.value;assignee.firstChild.textContent=task?'指定接任务的人（可选）':'负责人（可选）';selected.replaceChildren();for(const [value,text] of [['',task?'不指定，允许成员自行领取':'暂不指定'],...currentMembers.filter(m=>!task||m.write_access).map(m=>[m.type+':'+m.id,memberLabel(m)])]){const option=el('option',text);option.value=value;selected.append(option);}selected.value=[...selected.options].some(o=>o.value===previous)?previous:'';showMemberInfo(memberInfo,currentMembers.find(m=>m.type+':'+m.id===selected.value));}
+  selected.addEventListener('change',()=>showMemberInfo(memberInfo,currentMembers.find(m=>m.type+':'+m.id===selected.value)));
+  grid.append(kind,status,selectField('提交角色','role',writable.map(r=>[r.slug,r.name])),assignee);
+  kind.querySelector('select').addEventListener('change',()=>{syncAssignees();if(kind.querySelector('select').value==='task'&&status.querySelector('select').value==='result')status.querySelector('select').value='needs_review';});syncAssignees();
+  form.append(input('动态标题','title','这份产出或任务要交代什么？',{maxLength:160}),grid,memberInfo,input('批次标签','job','例如：release-v1.4',{maxLength:128,value:'relay-manual',pattern:'[A-Za-z0-9][A-Za-z0-9_.:\\/\\-]{0,127}'}),input('动态正文','content','记录本次完成情况，或写清任务目标、交付内容与注意事项…',{multiline:true,rows:6,maxLength:24000}),el('p','任务可选指定接任务的人；不指定时，允许有发布权限的项目成员自行领取。指定不等于已领取，实际领取者会单独标记。','form-hint'),formActions('发布动态'));
+  submit(form,async f=>{const selected=f.get('assignee'),type=selected?selected.slice(0,selected.indexOf(':')):null,id=selected?selected.slice(selected.indexOf(':')+1):null;await api(base(p)+'/entries','POST',{role:f.get('role'),title:f.get('title').trim(),status:f.get('status'),job:f.get('job').trim(),content:f.get('content').trim(),run_id:runId,kind:f.get('kind'),assignee_type:type,assignee_id:id});closeModal();viewState[p]={status:'',query:'',kind:''};await show(p);inform('新动态已发布');});openModal('新增项目动态',[form]);
+}
+async function openClaimTask(x,p=project){
+  const data=await api(base(p)+'/members');if(project!==p||page!=='workspace')return;
+  const candidates=data.members.filter(m=>m.write_access&&(!x.assignee_id||(m.type===x.assignee_type&&m.id===x.assignee_id)));
+  if(!candidates.length)return openModal('无法登记领取',[empty('暂无可领取的成员',x.assignee_id?'指定成员当前无发布权限或已不再是活跃成员，请先检查项目授权。':'请先添加有发布权限的角色，或为已绑定智能体授予发布权限。')]);
+  const form=el('form'),who=selectField('领取成员','claimant',candidates.map(m=>[m.type+':'+m.id,memberLabel(m)])),info=el('div',null,'member-preview');
+  const update=()=>showMemberInfo(info,candidates.find(m=>m.type+':'+m.id===who.querySelector('select').value));who.querySelector('select').addEventListener('change',update);update();
+  form.append(el('p',x.title,'sub'),el('p',x.assignee_id?'此任务已指定接任务的人，仅该成员可以领取。':'此任务未指定人选，可由一位有发布权限的项目成员领取。','form-hint'),who,info,el('p','这是管理员代为登记已领取。智能体也可以通过 HTTP /claim 或 MCP claim_task 自行领取。','form-hint'),formActions('确认登记领取'));
+  submit(form,async f=>{const selected=f.get('claimant'),cut=selected.indexOf(':');await api(base(p)+'/entries/'+x.id+'/claim','POST',{claimant_type:selected.slice(0,cut),claimant_id:selected.slice(cut+1)});closeModal();if(project!==p||page!=='workspace')return;await show(p,{quiet:true});await detail(x.id,p);inform('已登记任务领取者');});openModal('登记任务领取',[form]);
+}
+async function copyText(text){if(navigator.clipboard?.writeText){try{await navigator.clipboard.writeText(text);return;}catch{}}const area=el('textarea');area.value=text;area.setAttribute('readonly','');area.style.position='fixed';area.style.opacity='0';const active=document.activeElement,parent=document.querySelector('dialog[open]')||document.body;parent.append(area);area.select();const ok=document.execCommand('copy');area.remove();if(active?.isConnected)active.focus();if(!ok)throw new Error('复制不可用，请选中文本后手动复制。');}
+function closeDrawer(){detailGeneration++;if(drawer.open)drawer.close();}
+drawer.addEventListener('close',()=>{if(drawer.open)return;$('details').replaceChildren();drawer.classList.remove('entry-drawer');if(drawerTrigger?.isConnected)drawerTrigger.focus();drawerTrigger=null;});
+async function detail(id,p=project){
+  const mine=++detailGeneration,x=await api(base(p)+'/entries/'+id);if(mine!==detailGeneration||project!==p||page!=='workspace'||$('desk').hidden)return;closeModal();closeCommand();if(!drawer.open)drawerTrigger=document.activeElement;$('detail-label').textContent='交班详情  #'+x.id;drawer.classList.add('entry-drawer');
+  const meta=el('div',null,'detail-meta');for(const [label,value] of [['提交来源',author(x)],['交班时间',date(x.created_at)],['动态类型',x.kind==='task'?'任务':'产出'],[x.kind==='task'?'指定接任务的人':'负责人',assigneeLabel(x)],['批次 / 运行标识',`${x.job} / ${x.run_id}`]]){const n=el('div');n.append(el('span',label,'meta'),el('p',value));meta.append(n);}if(x.kind==='task'){const n=el('div',null,'task-claim-details');n.append(el('span','领取状态','meta'),el('p',x.claimed_at?'已领取 · '+claimantLabel(x):x.assignee_id?'待领取 · 等待指定成员确认':'待领取 · 开放领取'));if(x.claimed_at)n.append(el('p',`${date(x.claimed_at)} · ${x.claim_source==='admin'?'管理员登记':'成员自行领取'}`,'meta'));meta.append(n);}if(x.confirmed_at){const n=el('div');n.append(el('span','签收记录','meta'),el('p',`${date(x.confirmed_at)} · 原始状态：${statuses[x.status]}`));meta.append(n);}
+  const body=el('section',null,'detail-section');body.append(el('h3',x.kind==='task'?'任务内容':'交班正文'),code(x.content||'没有正文'));const statusLine=el('div',null,'permission-tags detail-statuses');statusLine.append(pill(displayStatus(x)));if(x.kind==='task')statusLine.append(claimTag(x));const parts=[statusLine,el('h2',x.title),meta,body];
+  const sourceURL=validLink(x.source_url);if(sourceURL){const a=el('a','打开原始来源');a.href=sourceURL;a.target='_blank';a.rel='noopener noreferrer';const n=el('section',null,'detail-section');n.append(el('h3','原始来源'),a);parts.push(n);}
+  if(x.input_ids?.length){const n=el('div',null,'evidence');n.append(el('span','关联证据'));for(const k of x.input_ids)n.append(button('#'+k,()=>detail(k,p)));parts.push(n);}
+  if(x.file_name){const n=el('section',null,'detail-section'),a=el('a','下载附件 · '+x.file_name,'attachment-link');a.href=base(p)+'/entries/'+x.id+'/file';a.prepend(icon('attachment'));n.append(el('h3','关联附件'),a);parts.push(n);}
+  const feedback=el('p','','copy-status');feedback.setAttribute('aria-live','polite');const actions=el('div',null,'detail-actions');if(x.kind==='task'&&!x.claimed_at)actions.append(button('登记领取',()=>openClaimTask(x,p),'soft','check'));actions.append(button('复制全文',async()=>{try{await copyText(x.content||'');feedback.textContent='全文已复制';}catch(e){feedback.textContent=e.message;}}),button(x.confirmed_at?'撤销签收':'确认签收此交班',async()=>{await api(base(p)+'/entries/'+x.id+'/review','POST',{confirmed:!x.confirmed_at});if(project!==p||page!=='workspace')return;const stillOpen=drawer.open;await show(p,{quiet:true});if(stillOpen&&drawer.open)await detail(id,p);inform(x.confirmed_at?'已撤销签收，原始状态已保留':'已确认签收该条动态');},x.confirmed_at?'quiet':'primary',x.confirmed_at?null:'check'));parts.push(feedback,actions);$('details').replaceChildren(...parts);if(!drawer.open)drawer.showModal();
+}
+function openRegisterAgent(){const form=el('form');form.append(input('显示名称','name','例如：调研协作员',{maxLength:90}),input('全局标识','slug','例如：research-agent',{maxLength:48,pattern:slugPattern}),input('简介','description','描述这个智能体的能力和协作方式',{multiline:true,maxLength:1200,required:false}),formActions('登记智能体'));submit(form,async f=>{const x=await api('/admin/agents','POST',{name:f.get('name').trim(),slug:f.get('slug').trim(),description:f.get('description').trim()});closeModal();await showAgents(x.id);inform('智能体已登记，可签发密钥并绑定项目。');});openModal('登记新智能体',[form]);}
+async function showAgents(agentId=null){
+  closeDrawer();setSidebar(false);page='agents';selectedAgent=agentId;const mine=++generation;updateNavigation();setBreadcrumb('智能体目录');root.setAttribute('aria-busy','true');root.replaceChildren(loadingCard('智能体目录'));
+  try{const [catalog,data]=await Promise.all([api('/admin/agents'),agentId?api('/admin/agents/'+encodeURIComponent(agentId)):Promise.resolve(null)]);if(mine!==generation)return;agentCatalog=catalog.agents;updateNavigation();const top=el('div',null,'top'),heading=el('div'),controls=el('div',null,'actions');heading.append(el('p','WORKSPACE / AGENTS','eyebrow'),el('h1',data?data.agent.name:'智能体目录'),el('p','管理协作智能体的身份、接入凭据和项目授权。','sub'));if(data)controls.append(button('返回目录',()=>showAgents()));controls.append(button('登记智能体',openRegisterAgent,'primary','plus'));if(project)controls.append(button('返回工作空间',()=>show(project)));top.append(heading,controls);if(data)root.replaceChildren(top,agentDetail(data));else{const grid=el('div',null,'agent-grid');for(const a of agentCatalog)grid.append(agentCard(a));if(!agentCatalog.length)grid.append(empty('还没有协作智能体','登记一次身份，即可在多个项目中独立配置职责与权限。',[button('登记第一个智能体',openRegisterAgent,'primary')]));root.replaceChildren(top,grid);}root.classList.add('with-entrance');}catch(e){if(mine!==generation)return;root.replaceChildren(pageError('智能体目录',()=>showAgents(agentId)));throw e;}finally{if(mine===generation)root.removeAttribute('aria-busy');}
+}
+function agentCard(a){const n=el('section',null,'card agent-card spotlight-card'),head=el('div',null,'agent-card-head'),avatar=el('div',null,'agent-avatar'),info=el('div',null,'agent-info'),text=el('div');avatar.append(icon('robot'));text.append(el('h2',a.name),el('p','@'+a.slug,'meta'));info.append(avatar,text);head.append(info,el('span',a.disabled_at?'已停用':'已启用','pill '+(a.disabled_at?'':'bound')));n.append(head,el('p',a.description||'尚未填写智能体简介。','agent-description sub'),el('p',a.key_expires_at?`密钥有效期至 ${date(a.key_expires_at)}`:'尚无有效接入密钥','meta'));const footer=el('div',null,'agent-card-footer');footer.append(button('管理身份',()=>showAgents(a.id)));if(project&&!a.disabled_at)footer.append(button('绑定到当前项目',async()=>{const p=project,data=await api(base(p)+'/agents');if(p!==project||page!=='agents')return;const b=data.bindings.find(x=>x.agent_id===a.id);if(b)editBinding(p,{...b,name:a.name,slug:a.slug});else openBindAgent(p,data.bindings,agentCatalog,a.id);},'soft'));n.append(footer);return n;}
+function agentDetail(data){
+  const a=data.agent,path='/admin/agents/'+encodeURIComponent(a.id),key=data.keys.find(k=>!k.revoked&&new Date(k.expires_at)>new Date());const columns=el('div',null,'columns agent-detail-layout'),left=el('div',null,'stack'),right=el('div',null,'stack'),identity=card('身份与接入凭据');identity.append(el('p','@'+a.slug,'tag'),el('p',a.description||'未填写简介','sub'),el('p',a.disabled_at?'身份已停用':key?`密钥有效期至 ${date(key.expires_at)}`:'尚无有效密钥','meta'));
+  const form=el('form',null,'issue-form'),expiry=selectField('密钥有效期','expires_in_days',[[30,'30天'],[90,'90天'],[180,'180天'],[365,'365天']]);expiry.querySelector('select').value='90';const issue=el('button',a.disabled_at?'启用身份后签发密钥':key?'轮换并签发新密钥':'签发全局密钥','primary');issue.type='submit';issue.disabled=Boolean(a.disabled_at);form.append(expiry,issue);submit(form,async f=>{const issueKey=async()=>{const k=await api(path+'/key','POST',{expires_in_days:Number(f.get('expires_in_days'))});credentialDialog(k,true);await showAgents(a.id);};if(key)confirmAction('轮换全局密钥？','旧密钥及路径授权链接会立即失效，所有客户端需要更新配置。',issueKey,'轮换密钥');else await issueKey();});identity.append(form,el('p','支持纯HTTP路径授权、HTTP请求头及MCP接入。签发时可一键复制全部接口说明。','form-hint'));
+  const actions=el('div',null,'actions');actions.append(button(a.disabled_at?'启用身份':'停用身份',async()=>{const operation=a.disabled_at?'enable':'disable',change=async()=>{await api(path+'/'+operation,'POST',{});await showAgents(a.id);inform(operation==='enable'?'身份已启用，请重新签发密钥。':'身份已停用，原密钥已撤销。');};if(operation==='disable')confirmAction('停用此智能体？','当前全局密钥会立即失效，空间绑定和历史动态会保留。',change,'确认停用');else await change();},a.disabled_at?'soft':'quiet danger'));if(key)actions.append(button('撤销全局密钥',()=>confirmAction('撤销全局密钥？','该智能体将无法通过此密钥或路径授权访问任何项目。',async()=>{await api(path+'/revoke','POST',{});await showAgents(a.id);inform('全局密钥已撤销。');},'确认撤销'),'quiet danger'));identity.append(actions);left.append(identity);
+  const bindings=card('工作空间绑定');if(!data.bindings.length)bindings.append(empty('尚未绑定项目','在项目中添加绑定后，智能体才能读取或发布动态。'));for(const b of data.bindings){const row=el('div',null,'binding-row'),name=projectList.find(x=>x.slug===b.project)?.name||b.project;row.append(el('strong',`${name} · ${b.revoked_at?'已撤销':'已绑定'}`),el('p',b.duties||'未填写职责','meta'));const tags=el('div',null,'permission-tags');for(const v of b.permissions)tags.append(el('code',v,'permission-tag'));row.append(tags,button('在此空间管理',()=>show(b.project)));bindings.append(row);}const events=card('最近管理事件'),labels={'agent.created':'登记身份','agent.disabled':'停用身份','agent.enabled':'启用身份','key.issued':'签发密钥','key.revoked':'撤销密钥','binding.updated':'更新空间绑定','binding.revoked':'撤销空间绑定','binding.revoked_on_archive':'项目归档，撤销绑定'};if(!data.events.length)events.append(empty('暂无管理事件'));for(const e of data.events.slice(0,8))events.append(el('p',`${labels[e.action]||e.action} · ${e.project||'全局'} · ${date(e.created_at)}`,'meta'));right.append(bindings,events);columns.append(left,right);return columns;
+}
+$('agents-link').addEventListener('click',()=>action($('agents-link'),()=>showAgents()));
+
+function trashList(label,items,restore){const g=el('details',null,'trash');g.append(el('summary',`${label}（${items.length}）`),el('p','历史动态保留；旧密钥已失效，恢复后需重新签发。','trash-note'));for(const x of items){const row=el('div',null,'key-row split');row.append(el('span',x.name),button('恢复 '+x.name,()=>restore(x)));g.append(row);}return g;}
 submit($('login'),async f=>{await api('/admin/login','POST',{key:f.get('key')});$('login').reset();await load();},true);
-submit($('project-form'),async f=>{const slug=f.get('slug');await api('/admin/projects','POST',{slug,name:f.get('name'),description:f.get('description')});$('project-form').reset();$('new-project').open=false;await load(slug);inform('项目已创建');});
-$('logout').onclick=()=>action($('logout'),async()=>{await api('/admin/logout','POST',{});auth(false);});
-function editableTarget(node){return node?.matches('input,textarea,select,[contenteditable="true"]');}
-document.addEventListener('keydown',e=>{
-  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!$('desk').hidden){e.preventDefault();document.querySelector('[aria-label="搜索交班记录"]')?.focus();}
-  if(e.key==='/'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!editableTarget(e.target)&&!$('desk').hidden){const search=document.querySelector('[aria-label="搜索交班记录"]');if(search){e.preventDefault();search.focus();}}
-});
+submit($('project-form'),async f=>{const slug=f.get('slug').trim();await api('/admin/projects','POST',{slug,name:f.get('name').trim(),description:f.get('description').trim()});$('project-form').reset();closeModal();await load(slug);inform('项目已创建');});
+$('logout').addEventListener('click',()=>action($('logout'),async()=>{await api('/admin/logout','POST',{});auth(false);}));
+function commandOptions(){const items=[{label:'新建协作项目',tag:'项目',symbol:'plus',action:openCreateProject},{label:'查看智能体目录',tag:'视图',symbol:'robot',action:()=>showAgents()},{label:'登记新智能体',tag:'身份',symbol:'robot',action:openRegisterAgent}];if(project)items.unshift({label:'新增项目动态（产出或任务）',tag:'交班',symbol:'plus',action:()=>{if(page!=='workspace')return show(project).then(()=>openNewEntry());openNewEntry();}},{label:'添加项目角色',tag:'配置',symbol:'users',action:()=>openAddRole()},{label:'签发HTTP / MCP接入密钥',tag:'安全',symbol:'key',action:()=>{if(page!=='workspace')return show(project).then(()=>chooseRoleKey());chooseRoleKey();}});for(const p of projectList)items.push({label:`切换项目：${p.name} (${p.slug})`,tag:'项目',symbol:'file',action:()=>show(p.slug)});for(const [key,name] of Object.entries(themes))items.push({label:`切换主题：${name}`,tag:'外观',symbol:'activity',action:()=>applyTheme(key)});items.push({label:'刷新最新动态与权限',tag:'同步',symbol:'activity',action:refresh});return items;}
+function renderCommands(){const q=$('command-input').value.trim().toLocaleLowerCase();commandItems=commandOptions().filter(x=>!q||(x.label+x.tag).toLocaleLowerCase().includes(q));commandIndex=0;const list=$('command-list');list.replaceChildren();for(const [i,x] of commandItems.entries()){const b=button('',()=>executeCommand(i),'command-item');b.id='command-option-'+i;b.setAttribute('role','option');b.replaceChildren(icon(x.symbol),el('span',x.label),el('span',x.tag,'command-tag'));b.addEventListener('pointermove',()=>{commandIndex=i;highlightCommand();});list.append(b);}if(!commandItems.length)list.append(empty('没有匹配的快捷指令','试试项目名称、主题色或操作名称。'));highlightCommand();}
+function highlightCommand(){const nodes=$('command-list').querySelectorAll('.command-item');for(const [i,n] of nodes.entries())n.setAttribute('aria-selected',String(i===commandIndex));if(nodes[commandIndex]){$('command-input').setAttribute('aria-activedescendant',nodes[commandIndex].id);nodes[commandIndex].scrollIntoView({block:'nearest'});}else $('command-input').removeAttribute('aria-activedescendant');}
+function openCommand(){if($('desk').hidden)return;closeModal();closeDrawer();setSidebar(false);$('command-input').value='';if(!command.open)command.showModal();$('command-input').setAttribute('aria-expanded','true');renderCommands();$('command-input').focus();}
+function closeCommand(){if(command.open)command.close();$('command-input').setAttribute('aria-expanded','false');}
+command.addEventListener('close',()=>{$('command-input').setAttribute('aria-expanded','false');});
+async function executeCommand(i){const x=commandItems[i];closeCommand();if(x)await x.action();}
+$('command-trigger').addEventListener('click',openCommand);command.querySelector('[data-close-command]').addEventListener('click',closeCommand);$('command-input').addEventListener('input',renderCommands);
+$('command-input').addEventListener('keydown',e=>{if(e.isComposing)return;if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();if(commandItems.length)commandIndex=(commandIndex+(e.key==='ArrowDown'?1:-1)+commandItems.length)%commandItems.length;highlightCommand();}if(e.key==='Enter'){e.preventDefault();action($('command-input'),()=>executeCommand(commandIndex));}});
+function editableTarget(n){return n?.matches('input,textarea,select,[contenteditable="true"]');}
+document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!$('desk').hidden){e.preventDefault();command.open?closeCommand():openCommand();}if(e.key==='Escape'&&document.body.classList.contains('sidebar-open')){setSidebar(false);$('mobile-menu').focus();}if(e.key==='/'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!editableTarget(e.target)&&!drawer.open&&!modal.open&&!command.open){const search=root.querySelector('[aria-label="搜索交班记录"]');if(search){e.preventDefault();search.focus();}}if(e.key==='Tab'&&document.body.classList.contains('sidebar-open')&&!modal.open&&!command.open&&!drawer.open){const nodes=[...$('sidebar').querySelectorAll('button:not(:disabled),a[href],summary')].filter(n=>!n.closest('[hidden]')&&n.getClientRects().length);const first=nodes[0],last=nodes[nodes.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}}});
+document.addEventListener('pointermove',e=>{if(e.pointerType==='touch'||reducedMotion.matches)return;const n=e.target.closest?.('.spotlight-card');if(!n)return;const r=n.getBoundingClientRect();n.style.setProperty('--mx',`${e.clientX-r.left}px`);n.style.setProperty('--my',`${e.clientY-r.top}px`);},{passive:true});
+setSidebar(false);
 load().catch(()=>{});

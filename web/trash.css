@@ -1,1 +1,62 @@
-.actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:7px;flex:none}.actions button{white-space:nowrap}.danger{color:#944b40}.role>.danger{margin-left:0}.trash{margin-top:14px;padding:12px 4px 0;border-top:1px solid #edf0eb}.trash>summary{width:max-content;max-width:100%;color:#596a55;cursor:pointer;font-size:11px;font-weight:700}.trash-note{margin:8px 0;color:#8b9588;font-size:10px;line-height:1.55}.trash .key-row{gap:8px;margin-top:5px}.trash .key-row>span{min-width:0;overflow-wrap:anywhere;font-size:11px}.trash button{min-height:34px;white-space:nowrap;font-size:11px}.form-hint{margin-top:-5px;color:#879184;font-size:10px}.copy-status{display:inline-block;min-height:20px;margin-left:8px;color:#538058;font-size:11px}.loading-card{min-height:132px;display:flex;flex-direction:column;justify-content:center}.loading-card>p:last-child{margin:0}.feed-count{font-variant-numeric:tabular-nums}.role>.split strong{min-width:0;overflow-wrap:anywhere}.key-row .split>span{min-width:0;overflow-wrap:anywhere}.key-row .split button{flex:none}.workspace[aria-busy="true"]{cursor:progress}.workspace[aria-busy="true"] .loading-card{animation:softPulse 1.2s ease-in-out infinite alternate}@keyframes softPulse{from{opacity:.72}to{opacity:1}}@media(max-width:640px){.actions{max-width:100%;justify-content:flex-start}.actions button{min-height:40px}.trash .key-row{align-items:flex-start}.trash .key-row button{min-height:40px}.role>button{min-height:40px}.feed-row .split button:not(.pill){min-height:40px;display:flex;align-items:center}.pill{margin-top:2px}.copy-status{margin-left:0}}@media(prefers-reduced-motion:reduce){.loading-card{animation:none!important}}
+/* Secondary management states share the active theme's tokens. */
+.trash {
+  min-width: 0;
+  margin-top: 16px;
+  padding: 14px 0 0;
+  border-top: 1px solid var(--border);
+}
+.trash > summary {
+  width: max-content;
+  max-width: 100%;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.trash > summary:hover { color: var(--text); }
+.trash[open] > summary { color: var(--text-secondary); }
+.trash-note {
+  margin: 10px 0;
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.trash .key-row { align-items: flex-start; gap: 8px; margin-top: 4px; padding-block: 10px; }
+.trash .key-row > span { min-width: 0; color: var(--text-secondary); font-size: 11px; overflow-wrap: anywhere; }
+.trash button { min-height: 29px; flex: 0 0 auto; padding: 5px 8px; font-size: 10px; white-space: normal; }
+.sidebar .trash { margin: 20px 10px 0; padding-top: 14px; }
+.sidebar .trash > summary { font-size: 10px; }
+.sidebar .trash-note { font-size: 9px; }
+.sidebar .trash .key-row { flex-wrap: wrap; }
+.sidebar .trash .key-row > span { flex: 1 1 100%; font-size: 10px; }
+.sidebar .trash button { min-height: 27px; padding: 3px 7px; font-size: 9px; }
+.form-hint { margin: -3px 0 2px; color: var(--text-muted); font-size: 10px; font-weight: 400; line-height: 1.8; overflow-wrap: anywhere; }
+.copy-status { display: inline-block; min-height: 18px; margin: 4px 0 4px 8px; color: var(--success); font-size: 11px; line-height: 1.7; overflow-wrap: anywhere; }
+p.copy-status { display: block; margin-left: 0; }
+.copy-status:empty { min-height: 0; margin: 0; }
+#modal-content > .copy-status, #details > .copy-status { color: var(--success); }
+.loading-card { display: flex; min-height: 176px; flex-direction: column; justify-content: center; }
+.loading-card > p:last-child { margin-bottom: 0; }
+.loading-card > h2 { margin-bottom: 9px; }
+.loading-card > .eyebrow { color: var(--accent); }
+.workspace[aria-busy="true"] { cursor: progress; }
+.workspace[aria-busy="true"] .loading-card { animation: relay-loading 1.2s ease-in-out infinite alternate; }
+.role > .split strong { min-width: 0; overflow-wrap: anywhere; }
+.key-row .split > span { min-width: 0; overflow-wrap: anywhere; }
+.key-row .split button { flex: 0 0 auto; }
+.feed-count { font-variant-numeric: tabular-nums; }
+@keyframes relay-loading { from { opacity: .58; } to { opacity: 1; } }
+@media (max-width: 640px) {
+  .trash .key-row { flex-wrap: wrap; }
+  .trash .key-row > span { flex: 1 1 100%; }
+  .trash .key-row button { min-height: 36px; }
+  .role > button { min-height: 34px; margin-top: 3px; padding-inline: 9px; }
+  .copy-status { margin-left: 0; }
+  .loading-card { min-height: 154px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace[aria-busy="true"] .loading-card { animation: none; }
+}

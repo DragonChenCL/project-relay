@@ -54,7 +54,7 @@ def handshake(key, use_url):
     x=mcp(key,use_url,'initialize',{'protocolVersion':'2025-06-18','capabilities':{},'clientInfo':{'name':'Project-Relay-Check','version':'1'}})
     assert x['serverInfo']['name']=='project-relay'
     mcp(key,use_url,'notifications/initialized',notify=True)
-    assert {i['name'] for i in mcp(key,use_url,'tools/list')['tools']}=={'list_workspaces','project_info','publish_result','read_changes','get_entry','read_attachment'}
+    assert {i['name'] for i in mcp(key,use_url,'tools/list')['tools']}=={'list_workspaces','list_members','project_info','publish_result','claim_task','read_changes','get_entry','read_attachment'}
 
 def tool(key, use_url, name, args, err=False):
     x=mcp(key,use_url,'tools/call',{'name':name,'arguments':args})

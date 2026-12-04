@@ -64,7 +64,32 @@ def global_agents(c):
     c.execute('CREATE UNIQUE INDEX entry_agent_run ON entry(project,agent_id,job,run_id) WHERE agent_id IS NOT NULL')
 
 
-MIGRATIONS = (legacy, global_agents)
+def entry_confirmation(c):
+    # Receipt is admin metadata; historical output and its checksum stay intact.
+    c.execute('ALTER TABLE entry ADD COLUMN confirmed_at TEXT')
+
+
+def entry_assignment(c):
+    c.execute("ALTER TABLE entry ADD COLUMN kind TEXT NOT NULL DEFAULT 'output' CHECK(kind IN ('output','task'))")
+    c.execute("ALTER TABLE entry ADD COLUMN assignee_type TEXT CHECK(assignee_type IN ('role','agent'))")
+    c.execute('''ALTER TABLE entry ADD COLUMN assignee_id TEXT
+        CHECK((assignee_type IS NULL AND assignee_id IS NULL)
+           OR (assignee_type IS NOT NULL AND assignee_id IS NOT NULL))''')
+
+
+def entry_claims(c):
+    # Claim ownership is mutable metadata, separate from the immutable payload.
+    c.execute("ALTER TABLE role ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+    c.execute("ALTER TABLE entry ADD COLUMN claimed_by_type TEXT CHECK(claimed_by_type IN ('role','agent'))")
+    c.execute('ALTER TABLE entry ADD COLUMN claimed_by_id TEXT')
+    c.execute('ALTER TABLE entry ADD COLUMN claimed_at TEXT')
+    c.execute('''ALTER TABLE entry ADD COLUMN claim_source TEXT CHECK(claim_source IN ('self','admin'))
+        CHECK((claimed_by_type IS NULL AND claimed_by_id IS NULL AND claimed_at IS NULL AND claim_source IS NULL)
+           OR (claimed_by_type IS NOT NULL AND claimed_by_id IS NOT NULL AND claimed_at IS NOT NULL
+               AND claim_source IS NOT NULL AND kind='task'))''')
+
+
+MIGRATIONS = (legacy, global_agents, entry_confirmation, entry_assignment, entry_claims)
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

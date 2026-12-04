@@ -11,6 +11,10 @@ trap finish EXIT
 "$py" tests/deploy.py
 "$py" tests/schema.py
 "$py" tests/authorization.py
+"$py" tests/entries.py
+"$py" tests/access.py
+"$py" tests/tasks.py
+"$py" tests/claims.py
 "$py" -c 'import socket,sys; s=socket.socket(); s.bind(("127.0.0.1",int(sys.argv[1])))' "$port"
 umask 077
 "$py" -c 'import secrets; print(secrets.token_urlsafe(32))' > "$work/admin-key"

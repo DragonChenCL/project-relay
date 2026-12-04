@@ -144,6 +144,42 @@ def main():
     req(binding, 'PUT', {'permissions': ALL})
     assert req(endpoint + '/' + str(first), token=token)['id'] == first
 
+    req(p + '/roles/scout', 'PATCH', {'description': 'Legacy workspace researcher'})
+    req(binding, 'PUT', {'permissions': ALL, 'duties': 'Read evidence and coordinate task claims'})
+    workspace_members = tool(token, False, 'list_members', {'workspace': one})
+    assert workspace_members == req(p + '/members')
+    own_member = next(member for member in workspace_members['members'] if member['type'] == 'agent' and member['id'] == agent_id)
+    assert own_member['description'] == fixture['description']
+    assert own_member['duties'] == 'Read evidence and coordinate task claims'
+    legacy_member = next(member for member in workspace_members['members'] if member['type'] == 'role' and member['id'] == 'scout')
+    assert legacy_member['description'] == 'Legacy workspace researcher' and legacy_member['duties'] == ''
+    req(p + '/agents/' + other_agent['id'], 'PUT', {'permissions': WRITE})
+    task = {**payload, 'run_id': 'assigned-task', 'kind': 'task', 'assignee_type': 'agent', 'assignee_id': other_agent['id']}
+    task_id = tool(token, False, 'publish_result', {**task, 'workspace': one})['id']
+    task_entry = tool(token, False, 'get_entry', {'workspace': one, 'id': task_id})
+    assert task_entry['kind'] == 'task' and task_entry['assignee_name'] == 'Other identity'
+    assert task_entry['agent_id'] == agent_id and task_entry['status'] == payload['status']
+    assert req('/connect/' + token + '/api/v1/workspaces/' + one + '/entries', 'POST', task) == {'id': task_id, 'duplicate': True}
+    tool(token, False, 'claim_task', {'workspace': one, 'id': task_id}, err=True)
+    req(endpoint + '/' + str(task_id) + '/claim', 'POST', {}, 403, token)
+    claimed = tool(other_token, False, 'claim_task', {'workspace': one, 'id': task_id})
+    assert (claimed['claimed_by_type'], claimed['claimed_by_id'], claimed['claimed_by_name']) == ('agent', other_agent['id'], 'Other identity')
+    assert claimed['claim_source'] == 'self' and claimed['claimed_at']
+    assert req('/connect/' + other_token + '/api/v1/workspaces/' + one + '/entries/' + str(task_id) + '/claim', 'POST', {}) == claimed
+    assert req(p + '/entries/' + str(task_id) + '/claim', 'POST', {'claimant_type': 'agent', 'claimant_id': other_agent['id']}) == claimed
+    req(endpoint + '/' + str(task_id) + '/claim', 'POST', {}, 409, token)
+    assert tool(token, False, 'get_entry', {'workspace': one, 'id': task_id}) == claimed
+    assert req(endpoint + '/' + str(task_id), token=token) == claimed
+    assert req(p + '/entries', 'POST', {'role': 'scout', 'job': 'legacy-claim', 'run_id': 'once', 'status': 'result', 'title': 'Claimable task', 'kind': 'task'}, 201)
+    legacy_task = req(p)['items'][0]['id']
+    admin_registered = req(p + '/entries/' + str(legacy_task) + '/claim', 'POST', {'claimant_type': 'role', 'claimant_id': 'scout'})
+    assert admin_registered['claim_source'] == 'admin' and admin_registered['claimed_by_type'] == 'role'
+    legacy = req(p + '/keys', 'POST', {'role': 'scout'}, 201)['token']
+    assert tool(legacy, True, 'claim_task', {'id': legacy_task}) == admin_registered
+    assert tool(legacy, False, 'claim_task', {'id': legacy_task}) == admin_registered
+    tool(token, False, 'claim_task', {'workspace': one, 'id': first}, err=True)
+    tool(token, False, 'list_members', {'workspace': hidden}, err=True)
+
     rotated = req(admin_agent + '/key', 'POST', {'expires_in_days': 1}, 201)
     req('/api/v1/me', code=401, token=token)
     req('/mcp', 'POST', {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}, 401, token)

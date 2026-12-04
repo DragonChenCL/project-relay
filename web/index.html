@@ -1,87 +1,160 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="violet">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex,nofollow">
-  <meta name="theme-color" content="#f5f7f2">
-  <title>交班 · Agent 项目工作台</title>
-  <link rel="stylesheet" href="/assets/style.css">
-  <link rel="stylesheet" href="/assets/trash.css">
-  <script src="/assets/app.js?v=3" defer></script>
+  <meta name="theme-color" content="#100d18">
+  <title>交班 · 项目工作台</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/style.css?v=4">
+  <link rel="stylesheet" href="/assets/trash.css?v=4">
+  <script src="/assets/app.js?v=4" defer></script>
 </head>
-<body>
-  <header class="site-header">
-    <a href="/" class="brand" aria-label="交班项目工作台首页">
-      <span class="logo" aria-hidden="true">↳</span>
-      <span class="brand-copy">交班 <small>PROJECT RELAY</small></span>
-    </a>
-    <div class="header-status"><span class="status-dot" aria-hidden="true"></span>私有协作空间</div>
-    <button id="logout" class="quiet logout" hidden>退出工作台</button>
-  </header>
+<body data-auth="false">
+  <a class="skip-link" href="#workspace">跳到工作台内容</a>
 
-  <main class="page-shell">
-    <div id="notice" role="status" aria-live="polite" hidden></div>
+  <main id="gate" class="gate-screen">
+    <div class="gate-header">
+      <a href="/" class="brand" aria-label="交班项目工作台首页">
+        <span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M5 5h8v8H5zM11 11h8v8h-8z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m9 15 6-6m-4 0h4v4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span class="brand-copy">交班<small>项目协作工作台</small></span>
+      </a>
+      <span class="header-status"><span class="status-dot" aria-hidden="true"></span>私有协作空间</span>
+    </div>
 
-    <section id="gate" class="gate card" aria-labelledby="login-title">
+    <section class="gate card" aria-labelledby="login-title">
       <div class="gate-copy">
-        <p class="eyebrow">PRIVATE WORKSPACE</p>
-        <h1 id="login-title">让每次交班，都有迹可循。</h1>
-        <p>把智能体的产出留在项目里，让上下游协作和证据引用清楚可见。</p>
+        <p class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>让协作持续向前</p>
+        <h1 id="login-title">让每次交班，<br>都有迹可循。</h1>
+        <p>把智能体的产出与任务留在项目里，让上下游协作和证据引用清楚可见。</p>
         <div class="gate-points">
-          <span><b>01</b> 项目隔离</span>
-          <span><b>02</b> 角色协作</span>
-          <span><b>03</b> 证据留档</span>
+          <span><b>01</b>项目隔离</span>
+          <span><b>02</b>角色协作</span>
+          <span><b>03</b>证据留档</span>
+        </div>
+        <div class="relay-art" aria-hidden="true">
+          <span class="relay-orbit"></span>
+          <span class="relay-orbit relay-orbit-inner"></span>
+          <span class="relay-node relay-node-one"></span>
+          <span class="relay-node relay-node-two"></span>
+          <span class="relay-node relay-node-three"></span>
+          <span class="relay-symbol"><svg viewBox="0 0 48 48" fill="none"><path d="M9 10h17v17H9zM22 22h17v17H22z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="m17 31 14-14m-9 0h9v9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
         </div>
       </div>
       <div class="gate-panel">
-        <span class="gate-mark" aria-hidden="true">↗</span>
+        <span class="gate-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3 4.5 6v5.5c0 4.5 3.2 7.6 7.5 9.5 4.3-1.9 7.5-5 7.5-9.5V6L12 3Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="m8.5 12 2.3 2.3 4.7-4.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
         <h2>欢迎回来</h2>
         <p class="sub">使用管理员密钥进入你的工作台。</p>
+        <div id="notice" role="status" aria-live="polite" hidden></div>
         <form id="login">
           <label for="admin-key">管理员密钥</label>
           <input id="admin-key" name="key" type="password" required autocomplete="current-password" placeholder="粘贴管理员密钥">
-          <button class="primary" type="submit">进入工作台 <span aria-hidden="true">→</span></button>
+          <button class="primary" type="submit">进入工作台<svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         </form>
-        <p class="secure-note"><span aria-hidden="true">●</span> 密钥仅用于本次登录验证</p>
+        <p class="secure-note"><svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5" stroke="currentColor"/><path d="M5.5 7V4.5a2.5 2.5 0 0 1 5 0V7" stroke="currentColor" stroke-linecap="round"/></svg>密钥仅用于本次登录验证</p>
       </div>
     </section>
+    <p class="gate-footer">项目协作，从一次清晰的交班开始。</p>
+  </main>
 
-    <section id="desk" class="desk-layout" hidden>
-      <aside class="sidebar" aria-label="项目导航">
-        <div class="aside-heading">
-          <div class="aside-title">工作空间</div>
-          <span class="workspace-glyph" aria-hidden="true">⌂</span>
-        </div>
+  <div id="desk" class="desk-layout" hidden>
+    <aside id="sidebar" class="sidebar" aria-label="项目导航">
+      <div class="sidebar-header">
+        <a href="/" class="brand" aria-label="交班项目工作台首页">
+          <span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M5 5h8v8H5zM11 11h8v8h-8z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m9 15 6-6m-4 0h4v4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          <span class="brand-copy">交班<small>项目协作工作台</small></span>
+        </a>
+        <button id="mobile-close" class="icon-button mobile-close" type="button" aria-label="关闭项目导航"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+      </div>
+
+      <div class="sidebar-content">
+        <button id="command-trigger" class="command-trigger" type="button" aria-label="打开快捷搜索" aria-haspopup="dialog" aria-controls="command"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" stroke="currentColor" stroke-width="1.5"/><path d="m13 13 4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span>快速跳转或操作…</span><kbd>⌘ K</kbd></button>
+        <p class="sidebar-caption">工作空间</p>
         <nav id="agents-nav" aria-label="智能体目录">
-          <button id="agents-link" class="nav" type="button" aria-current="false">智能体目录</button>
+          <button id="agents-link" class="nav" type="button" aria-current="false"><svg class="nav-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="5.5" width="14" height="11" rx="3" stroke="currentColor" stroke-width="1.4"/><path d="M10 2.5v3M6.5 10h.01m6.99 0h.01M7 13h6M1 9v4m18-4v4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span>智能体目录</span><span id="agent-count" class="nav-count" aria-label="已登记智能体数量">0</span></button>
         </nav>
-        <p class="sidebar-caption">我的项目</p>
+        <p class="sidebar-caption project-caption">我的项目<span class="caption-line" aria-hidden="true"></span></p>
         <nav id="projects" aria-label="项目"></nav>
-        <details id="new-project" class="create-project">
-          <summary><span class="plus-icon" aria-hidden="true">＋</span> 新建项目</summary>
+        <button id="create-project-trigger" class="create-project-button" type="button"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>新建项目</button>
+
+        <details id="new-project" class="create-project compatibility-container" hidden>
+          <summary>新建项目</summary>
           <form id="project-form">
             <label for="project-name">项目名称</label>
             <input id="project-name" name="name" required maxlength="100" placeholder="例如：产品增长研究">
             <label for="project-slug">项目标识</label>
-            <input id="project-slug" name="slug" required pattern="[a-z0-9][a-z0-9-]{0,47}" placeholder="product-growth">
-            <label for="project-description">项目简介 <span class="optional">选填</span></label>
+            <input id="project-slug" name="slug" required pattern="[a-z0-9][a-z0-9\-]{0,47}" placeholder="例如：product-growth">
+            <p class="form-hint">仅使用小写字母、数字和连字符，以字母或数字开头。</p>
+            <label for="project-description"><span>项目简介<span class="optional">选填</span></span></label>
             <textarea id="project-description" name="description" maxlength="1200" placeholder="这个项目要解决什么问题？"></textarea>
-            <button class="primary" type="submit">创建项目 <span aria-hidden="true">→</span></button>
+            <button class="primary" type="submit">创建项目<svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M4 10h12m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
           </form>
         </details>
-        <div class="sidebar-foot"><span class="status-dot" aria-hidden="true"></span> 你的数据只在此项目中共享</div>
-      </aside>
-      <article id="workspace" class="workspace"></article>
-    </section>
-  </main>
+      </div>
+
+      <div class="sidebar-foot">
+        <div class="sidebar-protection">
+          <span class="protection-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3 4.5 6v5.5c0 4.5 3.2 7.6 7.5 9.5 4.3-1.9 7.5-5 7.5-9.5V6L12 3Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="m8.5 12 2.3 2.3 4.7-4.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          <div><strong>空间隔离保护</strong><p>你的数据只在此项目中共享</p></div>
+        </div>
+      </div>
+    </aside>
+
+    <button id="mobile-backdrop" class="mobile-backdrop" type="button" aria-label="关闭项目导航" tabindex="-1" hidden></button>
+    <div class="app-main">
+      <header class="site-header">
+        <div class="header-location">
+          <button id="mobile-menu" class="icon-button mobile-menu" type="button" aria-label="打开项目导航" aria-controls="sidebar" aria-expanded="false"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+          <svg class="header-location-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m3 8 7-5 7 5v8a1 1 0 0 1-1 1h-4v-5H8v5H4a1 1 0 0 1-1-1V8Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+          <div id="header-breadcrumb" class="header-breadcrumb" aria-label="当前位置"><span>工作空间</span></div>
+        </div>
+        <div class="header-actions">
+          <div id="theme-switcher" class="theme-switcher" role="group" aria-label="界面主题">
+            <button type="button" data-theme="violet" aria-label="深紫主题" title="深紫主题" aria-pressed="true"><span class="theme-swatch" aria-hidden="true"></span><span class="sr-only">深紫</span></button>
+            <button type="button" data-theme="cyan" aria-label="青蓝主题" title="青蓝主题" aria-pressed="false"><span class="theme-swatch" aria-hidden="true"></span><span class="sr-only">青蓝</span></button>
+            <button type="button" data-theme="amber" aria-label="琥珀主题" title="琥珀主题" aria-pressed="false"><span class="theme-swatch" aria-hidden="true"></span><span class="sr-only">琥珀</span></button>
+            <button type="button" data-theme="light" aria-label="浅色主题" title="浅色主题" aria-pressed="false"><span class="theme-swatch" aria-hidden="true"></span><span class="sr-only">浅色</span></button>
+          </div>
+          <button id="refresh" class="icon-button" type="button" aria-label="刷新工作台" title="刷新工作台"><svg class="refresh-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M16.5 8A6.6 6.6 0 0 0 5 5L2.5 7.5M3.5 12A6.6 6.6 0 0 0 15 15l2.5-2.5M2.5 3v4.5H7m6 5h4.5V17" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <span class="header-divider" aria-hidden="true"></span>
+          <button id="logout" class="quiet header-logout" type="button" aria-label="退出工作台" title="退出工作台" hidden><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M8 3H4a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h4m4-11 4 4-4 4m-5-4h9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="logout-label">退出工作台</span></button>
+        </div>
+      </header>
+      <main class="page-shell">
+        <article id="workspace" class="workspace" tabindex="-1" aria-label="工作台内容"></article>
+      </main>
+    </div>
+  </div>
 
   <dialog id="detail" aria-labelledby="detail-label">
     <div class="dialoghead">
       <div><p class="eyebrow" id="detail-label">交班详情</p><span class="dialog-subtitle">完整内容与关联证据</span></div>
-      <form method="dialog"><button class="quiet close-button" aria-label="关闭">×</button></form>
+      <form method="dialog" class="dialog-close"><button class="icon-button close-button" aria-label="关闭交班详情"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></form>
     </div>
     <div id="details"></div>
   </dialog>
+
+  <dialog id="modal" class="modal-dialog" aria-labelledby="modal-title">
+    <div class="dialoghead">
+      <h2 id="modal-title">项目操作</h2>
+      <button class="icon-button close-button" type="button" data-close-modal aria-label="关闭弹窗"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+    </div>
+    <div id="modal-content"></div>
+  </dialog>
+
+  <dialog id="command" class="command-dialog" aria-labelledby="command-title">
+    <h2 id="command-title" class="sr-only">快捷搜索</h2>
+    <div class="command-header">
+      <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" stroke="currentColor" stroke-width="1.5"/><path d="m13 13 4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      <label class="sr-only" for="command-input">搜索项目、智能体或操作</label>
+      <input id="command-input" type="search" role="combobox" autocomplete="off" placeholder="搜索项目、智能体或操作…" aria-autocomplete="list" aria-controls="command-list" aria-expanded="false">
+      <button class="quiet command-close" type="button" data-close-command aria-label="关闭快捷搜索"><kbd>Esc</kbd></button>
+    </div>
+    <div id="command-list" class="command-list" role="listbox" aria-label="搜索结果"></div>
+    <div class="command-help"><span><kbd>↑</kbd><kbd>↓</kbd>选择</span><span><kbd>↵</kbd>打开</span><span><kbd>Esc</kbd>关闭</span><span class="command-help-label">快速前往你的工作</span></div>
+  </dialog>
+
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-relevant="additions text" aria-atomic="false"></div>
 </body>
 </html>
