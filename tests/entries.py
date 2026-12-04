@@ -1,4 +1,5 @@
 """Admin handoffs and receipt metadata on disposable databases, without a network server."""
+import asyncio
 import base64
 import concurrent.futures
 import logging
@@ -90,7 +91,7 @@ class AdminEntryTests(unittest.TestCase):
         try:
             self.assertEqual(relay.publish_result(**payload), {'id': item, 'duplicate': True})
             self.assertIsNone(relay.get_entry(item)['confirmed_at'])
-            self.assertEqual(relay.read_changes(exclude_own=True)['items'], [])
+            self.assertEqual(asyncio.run(relay.read_changes(exclude_own=True))['items'], [])
         finally:
             relay.WHO.reset(identity)
         self.assertEqual(self.snapshot(item), before)
@@ -107,7 +108,8 @@ class AdminEntryTests(unittest.TestCase):
         with mock.patch.object(relay, 'now', return_value='2025-02-02T03:04:05+00:00'):
             self.assertEqual(self.write(path, {'confirmed': True})['confirmed_at'], first_at)
         after = self.snapshot(item)
-        self.assertEqual({**after, 'confirmed_at': None}, before)
+        self.assertEqual({**after, 'confirmed_at': None, 'confirmed_by': None, 'confirmed_by_type': None}, before)
+        self.assertEqual((confirmed['confirmed_by_type'], confirmed['confirmed_by']), ('admin', 'admin'))
         self.assertEqual(self.read(self.p)['review_count'], 0)
         self.assertEqual(self.read(self.p)['entry_count'], 1)
         self.assertEqual(self.read(self.p)['items'][0]['confirmed_at'], first_at)
@@ -136,10 +138,12 @@ class AdminEntryTests(unittest.TestCase):
                     before = self.snapshot(item)
                     receipt = self.write(self.p + '/entries/' + str(item) + '/review', {'confirmed': True})
                     self.assertEqual(receipt['status'], status)
-                    self.assertEqual({**self.snapshot(item), 'confirmed_at': None}, before)
+                    self.assertEqual({**self.snapshot(item), 'confirmed_at': None,
+                                      'confirmed_by': None, 'confirmed_by_type': None}, before)
+                    self.assertEqual((receipt['confirmed_by_type'], receipt['confirmed_by']), ('admin', 'admin'))
                     self.assertEqual(relay.publish_result(**data), {'id': item, 'duplicate': True})
                     self.assertEqual(relay.get_entry(item)['confirmed_at'], receipt['confirmed_at'])
-                    self.assertEqual(relay.read_changes(after=item - 1)['items'][0]['confirmed_at'], receipt['confirmed_at'])
+                    self.assertEqual(asyncio.run(relay.read_changes(after=item - 1))['items'][0]['confirmed_at'], receipt['confirmed_at'])
                     headers = {'Authorization': 'Bearer ' + token}
                     detail = self.read('/api/v1/entries/' + str(item), headers=headers)
                     self.assertEqual(detail['confirmed_at'], receipt['confirmed_at'])

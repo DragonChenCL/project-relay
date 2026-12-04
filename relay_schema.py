@@ -89,7 +89,42 @@ def entry_claims(c):
                AND claim_source IS NOT NULL AND kind='task'))''')
 
 
-MIGRATIONS = (legacy, global_agents, entry_confirmation, entry_assignment, entry_claims)
+def collaboration_features(c):
+    c.execute('ALTER TABLE entry ADD COLUMN confirmed_by TEXT')
+    c.execute("ALTER TABLE entry ADD COLUMN confirmed_by_type TEXT CHECK(confirmed_by_type IN ('agent','role','admin'))")
+    c.execute("UPDATE entry SET confirmed_by='admin',confirmed_by_type='admin' WHERE confirmed_at IS NOT NULL")
+    c.execute('ALTER TABLE entry ADD COLUMN completed_at TEXT')
+    c.execute("ALTER TABLE entry ADD COLUMN result_ids TEXT NOT NULL DEFAULT '[]'")
+    c.execute('ALTER TABLE entry ADD COLUMN priority INTEGER CHECK(priority BETWEEN 0 AND 5)')
+    c.execute('ALTER TABLE entry ADD COLUMN due_at TEXT')
+    c.execute("ALTER TABLE role ADD COLUMN duties TEXT NOT NULL DEFAULT ''")
+    c.execute('''CREATE TABLE project_agent_next(
+        project TEXT NOT NULL REFERENCES project(slug), agent_id TEXT NOT NULL REFERENCES agent(id),
+        duties TEXT NOT NULL, permissions TEXT NOT NULL, created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL, revoked_at TEXT, role_slug TEXT,
+        PRIMARY KEY(project,agent_id), FOREIGN KEY(project,role_slug) REFERENCES role(project,slug))''')
+    c.execute('''INSERT INTO project_agent_next(project,agent_id,duties,permissions,created_at,updated_at,revoked_at)
+        SELECT project,agent_id,duties,permissions,created_at,updated_at,revoked_at FROM project_agent''')
+    c.execute('DROP TABLE project_agent')
+    c.execute('ALTER TABLE project_agent_next RENAME TO project_agent')
+    c.execute('CREATE INDEX project_agent_identity ON project_agent(agent_id,project)')
+    c.execute('''CREATE TABLE entry_attachment(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, entry_id INTEGER NOT NULL REFERENCES entry(id),
+        position INTEGER NOT NULL CHECK(position >= 0), file_name TEXT NOT NULL,
+        file_blob BLOB NOT NULL, checksum TEXT NOT NULL, UNIQUE(entry_id,position))''')
+    import hashlib
+    for row in c.execute('SELECT id,file_name,file_blob FROM entry WHERE file_name IS NOT NULL').fetchall():
+        c.execute('INSERT INTO entry_attachment(entry_id,position,file_name,file_blob,checksum) VALUES(?,0,?,?,?)',
+                  (row['id'], row['file_name'], row['file_blob'], hashlib.sha256(row['file_blob']).hexdigest()))
+    c.execute('''CREATE TABLE task_event(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, entry_id INTEGER NOT NULL REFERENCES entry(id),
+        action TEXT NOT NULL CHECK(action IN ('claimed','released','completed')),
+        actor_type TEXT NOT NULL CHECK(actor_type IN ('role','agent')), actor_id TEXT NOT NULL,
+        result_ids TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL)''')
+    c.execute('CREATE INDEX task_event_entry ON task_event(entry_id,id DESC)')
+
+
+MIGRATIONS = (legacy, global_agents, entry_confirmation, entry_assignment, entry_claims, collaboration_features)
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

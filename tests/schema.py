@@ -24,8 +24,18 @@ CLAIM_DEFAULTS = dict(claimed_by_type=None, claimed_by_id=None, claimed_at=None,
 
 
 def with_claim_defaults(table: str, rows: list[dict]) -> list[dict]:
-    defaults = CLAIM_DEFAULTS if table == 'entry' else {'description': ''} if table == 'role' else {}
-    return [{**defaults, **row} for row in rows]
+    defaults = {
+        'entry': {**CLAIM_DEFAULTS, 'confirmed_by': None, 'confirmed_by_type': None,
+                  'completed_at': None, 'result_ids': '[]', 'priority': None, 'due_at': None},
+        'role': {'description': '', 'duties': ''},
+        'project_agent': {'role_slug': None},
+    }.get(table, {})
+    result = [{**defaults, **row} for row in rows]
+    if table == 'entry':
+        for row in result:
+            if row.get('confirmed_at') is not None and row['confirmed_by'] is None:
+                row.update(confirmed_by='admin', confirmed_by_type='admin')
+    return result
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -389,6 +399,63 @@ class SchemaMigrationTests(unittest.TestCase):
             for table, rows in before.items():
                 self.assertEqual(rows_as_dicts(c, table), with_claim_defaults(table, rows), table)
             self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0], relay_schema.SCHEMA_VERSION)
+            c.close()
+
+    def test_v5_collaboration_migration_preserves_bindings_blobs_receipts_and_sequence(self) -> None:
+        with tempfile.TemporaryDirectory(prefix='relay-schema-v5-') as tmp:
+            c = connect(Path(tmp) / 'v5.sqlite')
+            create_legacy(c, archived_columns=True, high_sequence=998)
+            for migration in relay_schema.MIGRATIONS[:5]:
+                migration(c)
+            c.execute('PRAGMA user_version=5')
+            c.execute("INSERT INTO agent(id,slug,name,description,created_at) VALUES('a','agent-a','A','Global description','before')")
+            c.execute("INSERT INTO project_agent(project,agent_id,duties,permissions,created_at,updated_at) VALUES('alpha','a','Duties','[\"entries:read\",\"entries:write\"]','before','later')")
+            c.execute("UPDATE entry SET kind='task',claimed_by_type='role',claimed_by_id='scout',claimed_at='claimed',claim_source='self',confirmed_at='received' WHERE id=8")
+            before = {table: rows_as_dicts(c, table) for table in table_names(c)}
+            relay_schema.migrate(c)
+            for table, rows in before.items():
+                self.assertEqual(rows_as_dicts(c, table), with_claim_defaults(table, rows), table)
+            receipt = c.execute('SELECT confirmed_at,confirmed_by,confirmed_by_type FROM entry WHERE id=8').fetchone()
+            self.assertEqual(tuple(receipt), ('received', 'admin', 'admin'))
+            attachment = c.execute('SELECT entry_id,position,file_name,file_blob,checksum FROM entry_attachment').fetchone()
+            import hashlib
+            self.assertEqual(tuple(attachment), (7, 0, 'evidence.bin', b'\x00evidence\xff', hashlib.sha256(b'\x00evidence\xff').hexdigest()))
+            self.assertEqual(c.execute('SELECT count(*) FROM task_event').fetchone()[0], 0)
+            self.assertEqual(c.execute("SELECT seq FROM sqlite_sequence WHERE name='entry'").fetchone()[0], 998)
+            c.execute("UPDATE project_agent SET role_slug='scout' WHERE project='alpha'")
+            c.execute("INSERT INTO role(project,slug,name,write_access) VALUES('beta','other','Other',1)")
+            with self.assertRaises(sqlite3.IntegrityError):
+                c.execute("UPDATE project_agent SET role_slug='other' WHERE project='alpha'")
+            self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
+            snapshot = {table: rows_as_dicts(c, table) for table in table_names(c)}
+            relay_schema.migrate(c)
+            self.assertEqual({table: rows_as_dicts(c, table) for table in table_names(c)}, snapshot)
+            c.close()
+
+    def test_v6_failure_rolls_back_binding_rebuild_attachments_and_receipts(self) -> None:
+        with tempfile.TemporaryDirectory(prefix='relay-schema-v6-rollback-') as tmp:
+            c = connect(Path(tmp) / 'v5.sqlite')
+            create_legacy(c, archived_columns=False, high_sequence=999)
+            for migration in relay_schema.MIGRATIONS[:5]:
+                migration(c)
+            c.execute('PRAGMA user_version=5')
+            c.execute("UPDATE entry SET confirmed_at='received' WHERE id=8")
+            before = {table: rows_as_dicts(c, table) for table in table_names(c)}
+            schema = c.execute('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name').fetchall()
+            def fail_after_collaboration(conn):
+                relay_schema.collaboration_features(conn)
+                raise RuntimeError('injected collaboration failure')
+            with mock.patch.object(relay_schema, 'MIGRATIONS', relay_schema.MIGRATIONS[:5] + (fail_after_collaboration,)):
+                with self.assertRaisesRegex(RuntimeError, 'injected collaboration failure'):
+                    relay_schema.migrate(c)
+            self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0], 5)
+            self.assertEqual(c.execute('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name').fetchall(), schema)
+            self.assertEqual({table: rows_as_dicts(c, table) for table in table_names(c)}, before)
+            self.assertEqual(c.execute("SELECT seq FROM sqlite_sequence WHERE name='entry'").fetchone()[0], 999)
+            relay_schema.migrate(c)
+            self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0], relay_schema.SCHEMA_VERSION)
+            self.assertEqual(c.execute('SELECT count(*) FROM entry_attachment').fetchone()[0], 1)
+            self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
             c.close()
 
     def test_concurrent_initialization_is_serialized(self) -> None:

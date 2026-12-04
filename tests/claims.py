@@ -1,4 +1,5 @@
 """Task claims and member descriptions against disposable SQLite databases only."""
+import asyncio
 import concurrent.futures
 import tempfile
 import threading
@@ -81,7 +82,7 @@ class ClaimTests(unittest.TestCase):
         try:
             self.assertEqual(relay.claim_task(item, workspace='one'), first)
             self.assertEqual(relay.get_entry(item, workspace='one'), first)
-            self.assertEqual(relay.read_changes(workspace='one')['items'][0]['claimed_by_id'], identity['id'])
+            self.assertEqual(asyncio.run(relay.read_changes(workspace='one'))['items'][0]['claimed_by_id'], identity['id'])
         finally:
             relay.WHO.reset(ctx)
         for endpoint in ('/entries/' + str(item), '/workspaces/one/entries/' + str(item)):

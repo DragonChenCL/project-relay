@@ -1,4 +1,5 @@
 """Task/assignee and member isolation regression tests using only temporary SQLite databases."""
+import asyncio
 import hashlib
 import json
 import tempfile
@@ -53,7 +54,9 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(receipt['status'], 'needs_review')
         self.assertEqual(receipt['kind'], 'task')
         self.assertEqual(receipt['assignee_name'], identity['name'])
-        self.assertEqual({**self.snapshot(item), 'confirmed_at': None}, row)
+        self.assertEqual({**self.snapshot(item), 'confirmed_at': None,
+                          'confirmed_by': None, 'confirmed_by_type': None}, row)
+        self.assertEqual((receipt['confirmed_by_type'], receipt['confirmed_by']), ('admin', 'admin'))
         for path, token in ((self.p + '/entries/' + str(item), None),
                             ('/api/v1/entries/' + str(item), legacy),
                             ('/api/v1/workspaces/one/entries/' + str(item), issued['token']),
@@ -68,7 +71,7 @@ class TaskTests(unittest.TestCase):
             members = relay.list_members(workspace='one')['members']
             self.assertIn(identity['id'], [m['id'] for m in members])
             self.assertEqual(relay.get_entry(item, workspace='one')['assignee_name'], identity['name'])
-            self.assertEqual(relay.read_changes(workspace='one')['items'][0]['kind'], 'task')
+            self.assertEqual(asyncio.run(relay.read_changes(workspace='one'))['items'][0]['kind'], 'task')
             output = {k: v for k, v in self.payload.items() if k != 'role'}
             output.update(run_id=str(uuid.uuid4()), kind='output', assignee_type='role', assignee_id='reader')
             second = relay.publish_result(**output, workspace='one')['id']

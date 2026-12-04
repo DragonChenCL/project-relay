@@ -1,5 +1,7 @@
 """Cached-principal, expiry and concurrent-write checks on disposable databases."""
+import asyncio
 import concurrent.futures
+import inspect
 import hashlib
 import json
 import os
@@ -46,7 +48,9 @@ class AuthorizationTests(unittest.TestCase):
 
     def fault(self, code, fn, *args, **kwargs):
         with self.assertRaises(relay.Fault) as out:
-            fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
+            if inspect.isawaitable(result):
+                asyncio.run(result)
         self.assertEqual(code, out.exception.code)
 
     def test_cached_permissions_are_not_authority(self):
