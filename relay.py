@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import time
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -18,6 +19,8 @@ from pathlib import Path
 from typing import Literal, TypedDict
 from urllib.parse import quote, unquote, urlsplit
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
@@ -78,6 +81,80 @@ def require(test, message, code=400):
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+def credential_encryption_key(*, create):
+    """Read the private credential key, creating it only while issuing credentials."""
+    path = DB.parent / 'credential-encryption.key'
+    if create:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    nofollow = getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        fd = os.open(path, os.O_RDONLY | nofollow)
+    except FileNotFoundError:
+        if not create:
+            raise Fault(500, 'credential encryption key is unavailable') from None
+        temporary = path.with_name(path.name + '.' + secrets.token_hex(8) + '.tmp')
+        try:
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600)
+            try:
+                key = secrets.token_bytes(32)
+                with os.fdopen(fd, 'wb', closefd=True) as stream:
+                    stream.write(key)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                try:
+                    os.link(temporary, path, follow_symlinks=False)
+                except FileExistsError:
+                    pass
+                finally:
+                    try:
+                        os.unlink(temporary)
+                    except FileNotFoundError:
+                        pass
+                directory_fd = os.open(path.parent, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            finally:
+                try:
+                    os.unlink(temporary)
+                except FileNotFoundError:
+                    pass
+        except OSError:
+            raise Fault(500, 'credential encryption key is unavailable') from None
+        try:
+            fd = os.open(path, os.O_RDONLY | nofollow)
+        except OSError:
+            raise Fault(500, 'credential encryption key is unavailable') from None
+    try:
+        details = os.fstat(fd)
+        require(stat.S_ISREG(details.st_mode) and details.st_uid == os.geteuid(),
+                'credential encryption key is unavailable', 500)
+        os.fchmod(fd, 0o600)
+        key = os.read(fd, 33)
+    finally:
+        os.close(fd)
+    require(len(key) == 32, 'credential encryption key is unavailable', 500)
+    return key
+
+
+def encrypt_agent_credential(token, key_id, agent_id, *, create):
+    nonce = secrets.token_bytes(12)
+    aad = f'project-relay-agent-credential.v1:{key_id}:{agent_id}'.encode()
+    ciphertext = AESGCM(credential_encryption_key(create=create)).encrypt(nonce, token.encode(), aad)
+    return base64.b64encode(nonce + ciphertext).decode('ascii')
+
+
+def decrypt_agent_credential(ciphertext, key_id, agent_id):
+    try:
+        packed = base64.b64decode(ciphertext, validate=True)
+        nonce, encrypted = packed[:12], packed[12:]
+        aad = f'project-relay-agent-credential.v1:{key_id}:{agent_id}'.encode()
+        return AESGCM(credential_encryption_key(create=False)).decrypt(nonce, encrypted, aad).decode('ascii')
+    except (ValueError, binascii.Error, UnicodeError, InvalidTag):
+        raise Fault(500, 'credential cannot be decrypted') from None
 
 
 @contextmanager
@@ -145,7 +222,7 @@ def active_credential(c, column, value):
 
 def active_agent_key(c, column, value):
     assert column in ('digest', 'id')
-    return c.execute(f"SELECT k.id,k.agent_id,'agent' AS kind FROM agent_credential k JOIN agent a ON a.id=k.agent_id WHERE k.{column}=? AND k.revoked=0 AND k.expires_at>? AND a.disabled_at IS NULL", (value, now())).fetchone()
+    return c.execute(f"SELECT k.id,k.agent_id,'agent' AS kind FROM agent_credential k JOIN agent a ON a.id=k.agent_id WHERE k.{column}=? AND k.revoked=0 AND k.expires_at>? AND a.disabled_at IS NULL AND a.archived_at IS NULL", (value, now())).fetchone()
 
 
 def principal(token):
@@ -229,7 +306,7 @@ def project_context(agent, project=None):
     with con() as c:
         c.execute('BEGIN')
         a = authorize(c, agent, project)
-        p = c.execute('SELECT slug,name,description FROM project WHERE slug=?', (a['project'],)).fetchone()
+        p = c.execute('SELECT slug,name,description,goal,conventions FROM project WHERE slug=?', (a['project'],)).fetchone()
         return {'project': dict(p), 'role': a['role'], 'membership_role': a['membership_role'],
                 'server_version': SERVER_VERSION, 'schema_version': SCHEMA_VERSION, 'write_access': bool(a['write_access']),
                 'agent_id': a.get('agent_id'), 'duties': a['duties'], 'permissions': a['permissions']}
@@ -339,7 +416,7 @@ def project_members(c, project):
     rows = c.execute('''SELECT a.id,a.slug,a.name,a.description,b.duties,b.permissions,
         (SELECT slug FROM role WHERE project=b.project AND slug=b.role_slug AND archived_at IS NULL) AS role_slug
         FROM project_agent b JOIN agent a ON a.id=b.agent_id WHERE b.project=? AND b.revoked_at IS NULL
-        AND a.disabled_at IS NULL ORDER BY a.slug,a.id''', (project,))
+        AND a.disabled_at IS NULL AND a.archived_at IS NULL ORDER BY a.slug,a.id''', (project,))
     for row in rows:
         permissions = json.loads(row['permissions'])
         if 'entries:read' in permissions:
@@ -430,13 +507,17 @@ def maintain_member(agent, member_id, description=None, duties=None, member_type
     return result
 
 
-def maintain_workspace(agent, description, project=None):
-    description = string(description, 'description', 1200)
+def maintain_workspace(agent, description=None, project=None, *, goal=None, conventions=None):
+    fields = {name: string(value, name, size) for name, value, size in (
+        ('description', description, 1200), ('goal', goal, 2400), ('conventions', conventions, 12000)
+    ) if value is not None}
+    require(fields, 'description, goal or conventions is required')
     with con() as c:
         c.execute('BEGIN IMMEDIATE')
         current = authorize(c, agent, project, 'entries:write')
-        c.execute('UPDATE project SET description=? WHERE slug=?', (description, current['project']))
-        row = dict(c.execute('SELECT slug,name,description FROM project WHERE slug=?', (current['project'],)).fetchone())
+        assignments = ','.join(f'{name}=?' for name in fields)
+        c.execute(f'UPDATE project SET {assignments} WHERE slug=?', (*fields.values(), current['project']))
+        row = dict(c.execute('SELECT slug,name,description,goal,conventions FROM project WHERE slug=?', (current['project'],)).fetchone())
         c.commit()
     return {'project': row}
 
@@ -792,6 +873,34 @@ def identity_event(c, agent_id, action, details=None, project=None):
               (agent_id, project, action, 'admin', json.dumps(details or {}, ensure_ascii=False), now()))
 
 
+def issue_agent_credential(agent_id, days=90):
+    token = 'pa_' + secrets.token_urlsafe(32)
+    kid = secrets.token_hex(8)
+    created = datetime.now(timezone.utc).replace(microsecond=0)
+    expires = (created + timedelta(days=days)).isoformat()
+    with con() as c:
+        c.execute('BEGIN IMMEDIATE')
+        row = find_agent(c, agent_id)
+        require(row['disabled_at'] is None, 'enable agent before issuing a key', 409)
+        require(row['archived_at'] is None, 'cannot issue a key for an archived agent', 409)
+        existing_ciphertext = c.execute('''SELECT id,agent_id,encrypted_token FROM agent_credential
+            WHERE encrypted_token IS NOT NULL LIMIT 1''').fetchone()
+        if existing_ciphertext is not None:
+            decrypt_agent_credential(existing_ciphertext['encrypted_token'], existing_ciphertext['id'],
+                                     existing_ciphertext['agent_id'])
+        encrypted = encrypt_agent_credential(token, kid, agent_id, create=existing_ciphertext is None)
+        c.execute('UPDATE agent_credential SET revoked=1 WHERE agent_id=? AND revoked=0', (agent_id,))
+        c.execute('''INSERT INTO agent_credential(id,digest,agent_id,created_at,expires_at,encrypted_token,token_prefix)
+            VALUES(?,?,?,?,?,?,?)''',
+            (kid, hashlib.sha256(token.encode()).hexdigest(), agent_id, created.isoformat(), expires,
+             encrypted, token[:3]))
+        identity_event(c, agent_id, 'credential.rotated', {'key_id': kid, 'expires_at': expires})
+        c.commit()
+    return {'id': kid, 'agent_id': agent_id, 'token': token, 'expires_at': expires,
+            'api_url': ORIGIN + '/api/v1', 'http_url': ORIGIN + '/connect/' + token + '/api/v1',
+            'mcp_url': ORIGIN + '/mcp'}
+
+
 def binding_permissions(value):
     require(isinstance(value, list) and len(value) <= len(PERMISSIONS)
             and all(isinstance(p, str) and p in PERMISSIONS for p in value), 'invalid permissions')
@@ -835,10 +944,45 @@ async def agents(req):
 
 
 async def agent_detail(req):
-    admin(req)
+    admin(req, req.method in ('PATCH', 'DELETE'))
+    agent_id = req.path_params['agent_id']
+    if req.method == 'PATCH':
+        d = await body(req)
+        require(set(d) <= {'name', 'description'} and d, 'expected name or description')
+        with con() as c:
+            c.execute('BEGIN IMMEDIATE')
+            row = find_agent(c, agent_id)
+            require(row['archived_at'] is None, 'agent is archived', 409)
+            name = string(d.get('name', row['name']), 'name', 90, 1).strip()
+            description = string(d.get('description', row['description']), 'description', 1200)
+            require(name, 'empty agent name')
+            c.execute('UPDATE agent SET name=?,description=? WHERE id=?', (name, description, agent_id))
+            identity_event(c, agent_id, 'agent.updated', {'name': name, 'description': description})
+            updated = dict(find_agent(c, agent_id))
+            c.commit()
+        return JSONResponse(updated)
+    if req.method == 'DELETE':
+        with con() as c:
+            c.execute('BEGIN IMMEDIATE')
+            row = find_agent(c, agent_id)
+            at = row['archived_at'] or now()
+            if row['archived_at'] is None:
+                c.execute('UPDATE agent SET archived_at=? WHERE id=?', (at, agent_id))
+                c.execute('UPDATE agent_credential SET revoked=1 WHERE agent_id=? AND revoked=0', (agent_id,))
+                projects = [r['project'] for r in c.execute(
+                    'SELECT project FROM project_agent WHERE agent_id=? AND revoked_at IS NULL ORDER BY project',
+                    (agent_id,))]
+                c.execute('UPDATE project_agent SET revoked_at=coalesce(revoked_at,?),updated_at=? WHERE agent_id=?',
+                          (at, at, agent_id))
+                identity_event(c, agent_id, 'agent.archived', {'projects': projects})
+                for project in projects:
+                    identity_event(c, agent_id, 'binding.revoked', {'reason': 'agent.archived'}, project)
+            result = dict(find_agent(c, agent_id))
+            c.commit()
+        return JSONResponse({'agent': result, 'archived': True})
     with con() as c:
         c.execute('BEGIN')
-        row = find_agent(c, req.path_params['agent_id'])
+        row = find_agent(c, agent_id)
         bindings = [pack_binding(r) for r in c.execute('SELECT * FROM project_agent WHERE agent_id=? ORDER BY project', (row['id'],))]
         keys = [dict(r) for r in c.execute('SELECT id,created_at,expires_at,revoked FROM agent_credential WHERE agent_id=? ORDER BY created_at DESC,id', (row['id'],))]
         events = [{**dict(r), 'details': json.loads(r['details'])} for r in c.execute('SELECT * FROM identity_event WHERE agent_id=? ORDER BY id DESC LIMIT 100', (row['id'],))]
@@ -850,22 +994,57 @@ async def agent_key(req):
     d = await body(req)
     require(set(d) <= {'expires_in_days'}, 'unknown field not allowed')
     days = number(d.get('expires_in_days', 90), 'expires_in_days', 1, 365)
-    agent_id = req.path_params['agent_id']
-    token = 'pa_' + secrets.token_urlsafe(32); kid = secrets.token_hex(8)
-    created = datetime.now(timezone.utc).replace(microsecond=0)
-    expires = (created + timedelta(days=days)).isoformat()
+    return JSONResponse(issue_agent_credential(req.path_params['agent_id'], days), status_code=201)
+
+
+async def agent_credentials(req):
+    admin(req)
+    current = now()
     with con() as c:
-        c.execute('BEGIN IMMEDIATE')
-        row = find_agent(c, agent_id)
-        require(row['disabled_at'] is None, 'enable agent before issuing a key', 409)
-        c.execute('UPDATE agent_credential SET revoked=1 WHERE agent_id=? AND revoked=0', (agent_id,))
-        c.execute('INSERT INTO agent_credential(id,digest,agent_id,created_at,expires_at) VALUES(?,?,?,?,?)',
-                  (kid, hashlib.sha256(token.encode()).hexdigest(), agent_id, created.isoformat(), expires))
-        identity_event(c, agent_id, 'credential.rotated', {'key_id': kid, 'expires_at': expires})
-        c.commit()
-    return JSONResponse({'id': kid, 'agent_id': agent_id, 'token': token, 'expires_at': expires,
-                         'api_url': ORIGIN + '/api/v1', 'http_url': ORIGIN + '/connect/' + token + '/api/v1',
-                         'mcp_url': ORIGIN + '/mcp'}, status_code=201)
+        rows = c.execute('''SELECT k.id,k.agent_id,k.created_at,k.expires_at,k.revoked,k.encrypted_token,
+            coalesce(k.token_prefix,'pa_') AS token_prefix,a.name AS agent_name,a.slug AS agent_slug,
+            a.disabled_at,a.archived_at FROM agent_credential k JOIN agent a ON a.id=k.agent_id
+            ORDER BY k.created_at DESC,k.id DESC''').fetchall()
+    credentials = []
+    for row in rows:
+        status = ('archived' if row['archived_at'] is not None else
+                  'disabled' if row['disabled_at'] is not None else
+                  'revoked' if row['revoked'] else
+                  'expired' if row['expires_at'] <= current else 'active')
+        credentials.append({
+            'id': row['id'], 'agent_id': row['agent_id'], 'agent_name': row['agent_name'],
+            'agent_slug': row['agent_slug'], 'status': status, 'created_at': row['created_at'],
+            'expires_at': row['expires_at'], 'revoked': bool(row['revoked']),
+            'disabled_at': row['disabled_at'], 'archived_at': row['archived_at'],
+            'viewable': row['encrypted_token'] is not None, 'id_prefix': row['id'][:8],
+            'token_prefix': row['token_prefix'] or 'pa_'})
+    return JSONResponse({'credentials': credentials})
+
+
+async def agent_credential_detail(req):
+    admin(req)
+    key_id = req.path_params['key_id']
+    require(isinstance(key_id, str) and re.fullmatch(r'[a-f0-9]{16}', key_id), 'invalid credential ID')
+    with con() as c:
+        row = c.execute('SELECT id,agent_id,expires_at,encrypted_token FROM agent_credential WHERE id=?',
+                        (key_id,)).fetchone()
+    require(row is not None, 'credential not found', 404)
+    require(row['encrypted_token'] is not None, 'credential secret is unavailable; rotate to issue a new key', 409)
+    token = decrypt_agent_credential(row['encrypted_token'], row['id'], row['agent_id'])
+    return JSONResponse({'id': row['id'], 'agent_id': row['agent_id'], 'token': token,
+                         'expires_at': row['expires_at'], 'api_url': ORIGIN + '/api/v1',
+                         'http_url': ORIGIN + '/connect/' + token + '/api/v1', 'mcp_url': ORIGIN + '/mcp'})
+
+
+async def rotate_agent_credential(req):
+    admin(req, True)
+    key_id = req.path_params['key_id']
+    require(isinstance(key_id, str) and re.fullmatch(r'[a-f0-9]{16}', key_id), 'invalid credential ID')
+    with con() as c:
+        row = c.execute('SELECT agent_id FROM agent_credential WHERE id=?', (key_id,)).fetchone()
+    require(row is not None, 'credential not found', 404)
+    await body(req)
+    return JSONResponse(issue_agent_credential(row['agent_id']), status_code=201)
 
 
 async def agent_action(req):
@@ -876,6 +1055,7 @@ async def agent_action(req):
     with con() as c:
         c.execute('BEGIN IMMEDIATE')
         row = find_agent(c, agent_id)
+        require(action != 'enable' or row['archived_at'] is None, 'cannot enable an archived agent', 409)
         if action in ('disable', 'revoke'):
             c.execute('UPDATE agent_credential SET revoked=1 WHERE agent_id=? AND revoked=0', (agent_id,))
         if action != 'revoke':
@@ -903,6 +1083,7 @@ async def workspace_agents(req):
             return JSONResponse({'bindings': rows, 'available_permissions': sorted(PERMISSIONS)})
         identity = find_agent(c, agent_id)
         if req.method == 'PUT':
+            require(identity['archived_at'] is None, 'cannot bind an archived agent', 409)
             require(identity['disabled_at'] is None, 'enable agent before binding', 409)
             at = now()
             c.execute('''INSERT INTO project_agent(project,agent_id,duties,permissions,created_at,updated_at)
@@ -1287,7 +1468,7 @@ def list_workspaces() -> dict:
 
 @mcp.tool()
 def project_info(workspace:str|None=None) -> dict:
-    """Show workspace context and granted duties/permissions. Global agent keys must specify workspace."""
+    """Show workspace description, goal, shared conventions and granted duties/permissions. Global agent keys must specify workspace."""
     return project_context(tool_identity(), workspace)
 
 
@@ -1374,9 +1555,9 @@ def update_member(member_id:str,description:str|None=None,duties:str|None=None,m
 
 
 @mcp.tool()
-def update_workspace(description:str,workspace:str|None=None) -> dict:
-    """Update workspace description with entries:write, without changing permissions, credentials or identity."""
-    return maintain_workspace(tool_identity(), description, workspace)
+def update_workspace(description:str|None=None,workspace:str|None=None,goal:str|None=None,conventions:str|None=None) -> dict:
+    """Update workspace description (up to 1200 characters), goal (2400) or shared conventions (12000) with entries:write. Supply at least one text field; omitted/null fields stay unchanged, empty strings clear them. No permissions, credentials or identity can change."""
+    return maintain_workspace(tool_identity(), description, workspace, goal=goal, conventions=conventions)
 
 
 @mcp.tool()
@@ -1401,9 +1582,13 @@ async def lifespan(_):
 web=Starlette(debug=False,lifespan=lifespan, exception_handlers={Fault:fault_handler},routes=[
     Route('/',home),Route('/assets/{name}',static),Route('/healthz',health),
     Route('/admin/login',login,methods=['POST']),Route('/admin/logout',logout,methods=['POST']),
-    Route('/admin/agents',agents,methods=['GET','POST']),Route('/admin/agents/{agent_id}',agent_detail),
+    Route('/admin/agents',agents,methods=['GET','POST']),
+    Route('/admin/agents/{agent_id}',agent_detail,methods=['GET','PATCH','DELETE']),
     Route('/admin/agents/{agent_id}/key',agent_key,methods=['POST']),
     Route('/admin/agents/{agent_id}/{action}',agent_action,methods=['POST']),
+    Route('/admin/agent-credentials',agent_credentials,methods=['GET']),
+    Route('/admin/agent-credentials/{key_id}',agent_credential_detail,methods=['GET']),
+    Route('/admin/agent-credentials/{key_id}/rotate',rotate_agent_credential,methods=['POST']),
     Route('/admin/projects',projects,methods=['GET','POST']),Route('/admin/projects/{project}',workspace),
     Route('/admin/projects/{project}/members',admin_members),
     Route('/admin/projects/{project}/agents',workspace_agents),

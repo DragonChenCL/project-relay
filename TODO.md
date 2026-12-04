@@ -18,19 +18,19 @@
 
 ## 当前实现事实（不要误判）
 
-- 工作空间仍存为 `project`；现已新增全局 `agent`、`agent_credential`、`project_agent` 绑定与 `identity_event` 管理审计。旧 `role` 和 `credential` 原样兼容，旧 token 不会扩大空间权限。
-- 新凭据 `pa_` 代表全局身份，只有 SHA-256 摘要入库，默认 90 天有效（可配置 1–365 天），仅签发时显示一次；同一 Agent 最多一把未撤销密钥，轮换原子撤销旧密钥，停用/启用不复活旧密钥。`pr_` 与 `pa_` 均支持 Bearer HTTP/MCP 和纯 HTTP `/connect/{token}/api/v1/...` 路径授权；旧 `pr_` 的 URL-only MCP 保留，全局凭据无 MCP URL-only。签发弹窗可复制含全部接口的 HTTP 接入说明，`GET /api/v1/endpoints` 可按实际授权发现接口。
+- 工作空间仍存为 `project`；现已新增全局 `agent`、`agent_credential`、`project_agent` 绑定与 `identity_event` 管理审计。`agent.archived_at` 软归档保留历史作者标识与名称；旧 `role` 和 `credential` 原样兼容，旧 token 不会扩大空间权限。
+- 新凭据 `pa_` 仍以 SHA-256 摘要校验；当前签发的全局密钥另外以 AES-256-GCM 加密保存在数据库，并由 `data/credential-encryption.key`（权限 600）提供独立密钥材料，管理员可事后查看/复制。旧凭据仍只有摘要、无法找回；管理员专属清单提供轮换重签入口。默认 90 天有效（可配置 1–365 天），同一 Agent 最多一把未撤销密钥，轮换原子撤销旧密钥。`pr_` 与 `pa_` 均支持 Bearer HTTP/MCP 和纯 HTTP `/connect/{token}/api/v1/...` 路径授权；旧 `pr_` 的 URL-only MCP 保留，全局凭据无 MCP URL-only。签发弹窗可复制 HTTP 接入说明，`GET /api/v1/endpoints` 可按实际授权发现接口。
 - 每个 Agent 每个空间一条绑定，职责为文本，权限显式设置且默认空。四项权限为 `entries:read/write`、`attachments:read/write`，读写依赖由服务端验证。每次 HTTP/MCP 与实际数据读写都重新验证身份、密钥、绑定及权限，不依赖缓存上下文。
 - 新 entry 作者为稳定 `agent_id`、`role=NULL`；旧 entry 保留原 `role`、`agent_id=NULL`，不按同名角色归并。全局作者的幂等键为 workspace+agent+job+run_id；旧键保持不变。原成果、ID、时间、checksum、来源、引用、附件及自增高水位均保留。
-- `relay_schema.py` 使用 `PRAGMA user_version` 和单事务迁移至 v6；v6 增加确认者、成员角色归属、角色职责、任务完成/退领留痕、优先级/截止时间及多附件。支持失败回滚、并发启动和未来版本拒绝；升级前停止旧程序并备份。
+- `relay_schema.py` 使用 `PRAGMA user_version` 和单事务迁移至 v7；v7 增加智能体归档标记及凭据密文/前缀列，旧密钥的摘要数据不变。v6 增加确认者、成员角色归属、任务完成/退领记录、优先级/截止时间及多附件；v5 的角色描述与领取元数据继续保留。支持失败回滚、并发启动和未来版本拒绝；升级前停止旧程序并备份。
 - MCP 共 16 个工具：原 8 个工具兼容保留，新增 `confirm_entry`、`list_roles`、`define_role`、`set_member_role`、`update_member`、`update_workspace`、`release_task`、`complete_task`。全局凭据调用空间工具仍须显式目标；服务版本在 `initialize` 和 `project_info` 中可查。
-- 成员查询包含简介、空间职责、角色归属及权限。MCP 可维护简介、职责和空间简介，全局智能体简介只允许本人改；维护操作不修改权限或签发凭据。角色定义和归属不继承权限，按角色指派可由对应角色身份或归属该角色的成员领取。
+- 成员查询包含简介、空间职责、角色归属及权限。MCP 可维护简介、职责和空间简介；通过 MCP 更新的全局智能体简介仍只允许本人修改。管理员可通过 PATCH HTTP API 更新智能体名称和全局简介。维护操作不修改权限或签发凭据。角色定义和归属不继承权限，按角色指派可由对应角色身份或归属该角色的成员领取。
 - 动态保持 `kind=output|task` 及独立作者、负责人、实际领取者。真实认证身份可认领、退领、完成；任务进度为 `open → claimed → done`，退领回 `open`。可选优先级/截止时间，完成结果通过 `result_ids` 与成果 `input_ids` 双向回链；不启动外部 Agent。
 - 领取及签收不改原文、原四种成果状态或 checksum。确认保存真实确认者和首次时间；普通引用不自动验收。MCP 可显式确认，管理员仍可撤销。
 - `read_changes` 支持类型、成果/任务状态、负责人、未认领过滤和 0–30 秒长轮询。游标仍是创建 ID，变更任务视图从 `after=0` 重查；各空间及过滤条件应单独保存游标。
 - 一条最多 8 份附件，每份 2 MB；MCP 可按 ID/序号分块读取，保留旧单附件参数与下载路径。
-- 空间归档继续撤销全局绑定，恢复后需显式重新绑定；旧凭据和回收站语义不变。网页保留现有四主题协作界面，本轮重点为后端与 MCP。
-- **尚未实现**：空间目标/共享约定、阻塞等更细任务状态、共识文档/实时协作、待确认补充要求与决定、决策记录、webhook 和人类/Agent 未读游标。
+- 空间归档继续撤销全局绑定，恢复后需显式重新绑定；智能体归档会立即撤销全部凭据、解除所有空间绑定并保留历史作者记录。网页保留现有四主题，并增加智能体编辑/删除、凭据清单与密钥查看/轮换、动态列表标记视图和安全 Markdown 详情。
+- **尚未实现**：阻塞等更细任务状态、共识文档/实时协作、待确认补充要求与决定、决策记录、webhook 和人类/Agent 未读游标。空间目标/共享约定已实现（2026-12-04）：MCP 读写及网页现有信息位展示。
 - 历史基线为 65 项单测及 HTTP/MCP、回收站、全局身份集成；本轮在改动前已重新确认全部通过。新增契约验收及最终回归结果在下方回填。
 - **运行边界**：本轮仅对源码和临时数据库实施、验收；现有运行实例的升级状态需单独确认，不等于已经部署。
 
@@ -41,6 +41,21 @@
 - [x] 真实 MCP 契约验收：21 项全部通过，覆盖确认、角色/职责、组合过滤与分页、任务闭环、多附件分块、长轮询及版本；435477 字节附件分 7 块读回 SHA-256 一致，2×2000000 字节上传和 8 文件边界通过。
 - [x] 最终隔离回归与文档核对：主线程执行 `RELAY_PYTHON=/workspace/project-relay/.venv/bin/python RELAY_TEST_PORT=18517 bash tests/run-local.sh`，退出码 0；67 项单测（deploy 11/schema 16/authorization 6/entries 8/access 6/tasks 8/claims 12）和 21 项真实 MCP 同一次全绿，随后 `check`/`trash`/`agents` 集成全部通过。代码复核与 `git diff --check` 通过。服务版本 4.0.0、schema 6、MCP 16 工具。
 - 本轮仅修改源码并用临时库验收；尚未更新运行实例，也未提交或推送本轮改动。
+
+## 本轮智能体管理与动态页改进（2026-12-04）
+
+- [x] 智能体软归档删除：归档立即撤销全部凭据、解除空间绑定，历史动态与作者标识保留；管理员可 PATCH 智能体名称与全局简介（MCP 侧本人改简介规则不变）。
+- [x] 管理员凭据清单与查看/轮换：新签发凭据以 AES-256-GCM 加密保存（密钥文件 `data/credential-encryption.key`，0600），管理员可事后查看/复制；旧仅摘要凭据不可恢复、提供轮换重签；部署备份已包含加密密钥文件，密钥缺失时读取报错、不静默生成替代密钥。安全模型变化与风险已写入 README。
+- [x] 项目动态页：列表突出智能体名称、仅保留标记信息（作者/时间/类型/状态/附件/引用），不再展示正文概要，点击进详情；详情正文改为安全 Markdown 渲染（DOM 文本节点构建、链接仅限 http(s)）与正常阅读字号，四主题保留。
+- [x] 验收：维护者执行 `RELAY_PYTHON=.venv/bin/python RELAY_TEST_PORT=18527 bash tests/run-local.sh` 退出码 0；单测 deploy 12/schema 17/authorization 6/entries 8/access 6/tasks 8/claims 12/agent_admin 4 与 21 项真实 MCP 契约全绿，check/trash/agents 集成通过；前端改动经代码复核（Markdown 渲染与转义、列表无正文概要、详情接入 markdownBody）。
+- 注意：本分支 schema 同样升至 v7（智能体归档列＋凭据密文列），与 feat/workspace-goal-conventions 的 v7（空间 goal/conventions 列）是两条独立迁移，合并时须将后合者顺延为 v8 并重跑全套测试。（已于下方合并记录中处理完毕。）
+
+## 两批合并记录（2026-12-04）
+
+- [x] 合并：`feat/workspace-goal-conventions` 与 `feat/agent-admin-activity` 已先后并入 `main`（合并提交 dac6319、fe79a40）。两条迁移按 workspace_context → agent_archive_and_credential_cipher 顺序衔接，schema 顺延为 **v8**；README、TODO 与 docs/identity.md 的版本叙述已统一为 v8。
+- [x] 测试对齐：schema 测试中按 v7 单步迁移的用例改为截断迁移链验证（同时替换 MIGRATIONS 与 SCHEMA_VERSION），凭据迁移用例与 MCP 契约的最终版本断言改为 v8。合并后全套 `tests/run-local.sh` 全绿：单测 77 项 + MCP 契约 26 项 + 集成全过。
+- [x] 部署：2026-12-04 已同步代码至生产机（188.239.22.131:/opt/project-relay-docker）并执行 deploy.sh，容器 healthy；线上库 user_version 已升至 8、原有 7 条 entry 完好，新列（goal/conventions、archived_at、encrypted_token/token_prefix）均在位；公网 /healthz 与 MCP project_info 实测 schema_version=8。回滚材料：deploy 自带备份 data/backups/20261204T092504Z-*、整目录数据副本 data.bak-20261204-merge、旧代码包 /opt/project-relay-code-bak-20261204.tar.gz。
+- [x] GitHub 同步：本机无 GitHub 推送凭据（clone 为匿名只读），经用户选定改走 GitHub 连接器快照同步——将本地 main 相对 origin 的 14 个变更文件以一笔快照提交推到远端 main，内容与本地合并后代码一致；本地细粒度提交历史仍保留在本地仓库。
 
 ## 上轮收尾记录（2026-12-04，历史）
 
@@ -55,7 +70,7 @@
 
 ### P0 · 架构与迁移
 
-- [x] 落地 global token 的撤销、轮换、显示一次、哈希存储、到期/恢复规则及暴露风险说明；当前默认 90 天，可配置 1–365 天。
+- [x] 落地 global token 的撤销、轮换、哈希认证与到期规则；新凭据原文用独立数据目录密钥加密，管理员可在签发后查看，旧的摘要凭据无法恢复。当前默认 90 天，可配置 1–365 天。
 - [x] 实现全局 Agent 与 workspace-agent binding/permission 模型；同空间唯一绑定，可用职责文本描述多个职责。
 - [x] 增加 schema version 与事务化迁移，保留旧项目/角色/密钥、历史作者与成果，不扩大旧令牌权限。
 - [x] 增加旧 DB/重复 role/历史数据兼容、空库、v1、故障回滚、并发启动和未来版本拒绝测试。

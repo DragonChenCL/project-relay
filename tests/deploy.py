@@ -76,6 +76,9 @@ class DataPreparationTests(unittest.TestCase):
     def test_wal_backup_preserves_data_and_original_key(self):
         prep.prepare(self.data)
         key = (self.data / 'admin-key').read_bytes()
+        credential_key = self.data / 'credential-encryption.key'
+        credential_key.write_bytes(secrets.token_bytes(32))
+        credential_key.chmod(0o600)
         with sqlite3.connect(self.data / 'relay.db') as writer:
             writer.execute('PRAGMA journal_mode=WAL')
             writer.execute('CREATE TABLE evidence(id INTEGER PRIMARY KEY, body TEXT, attachment BLOB)')
@@ -90,6 +93,8 @@ class DataPreparationTests(unittest.TestCase):
                                  restored.execute('SELECT * FROM evidence').fetchall())
                 self.assertEqual('ok', restored.execute('PRAGMA integrity_check').fetchone()[0])
             self.assertEqual(key, (backup / 'admin-key').read_bytes())
+            self.assertEqual(credential_key.read_bytes(), (backup / 'credential-encryption.key').read_bytes())
+            self.assertEqual(0o600, stat.S_IMODE((backup / 'credential-encryption.key').stat().st_mode))
             self.assertEqual(key, (self.data / 'admin-key').read_bytes())
             self.assertNotEqual(backup, prep.prepare(self.data))
 
@@ -105,6 +110,16 @@ class DataPreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing its admin-key'):
             prep.prepare(self.data)
         self.assertFalse(key.exists())
+
+    def test_encrypted_database_cannot_deploy_without_its_private_key(self):
+        prep.prepare(self.data)
+        with sqlite3.connect(self.data / 'relay.db') as db:
+            db.execute('CREATE TABLE agent_credential(encrypted_token TEXT)')
+            db.execute("INSERT INTO agent_credential VALUES('ciphertext')")
+        with self.assertRaisesRegex(ValueError, 'credential-encryption.key is missing'):
+            prep.prepare(self.data, check=True)
+        self.assertFalse((self.data / 'credential-encryption.key').exists())
+        self.assertFalse((self.data / 'backups').exists())
 
     def test_symlink_targets_are_rejected(self):
         target = self.data / 'outside'
@@ -187,6 +202,9 @@ class DeploymentScriptTests(unittest.TestCase):
         with sqlite3.connect(data / 'relay.db') as db:
             db.execute('CREATE TABLE retained(id INTEGER)')
             db.execute('INSERT INTO retained VALUES(42)')
+        credential_secret = secrets.token_bytes(32)
+        (data / 'credential-encryption.key').write_bytes(credential_secret)
+        (data / 'credential-encryption.key').chmod(0o600)
         result = self.run_script()
         self.assertEqual(key, (data / 'admin-key').read_text().strip())
         self.assertNotIn(key, result.stdout + result.stderr)
@@ -194,6 +212,8 @@ class DeploymentScriptTests(unittest.TestCase):
         self.assertEqual(1, len(backups))
         with sqlite3.connect(backups[0] / 'relay.db') as db:
             self.assertEqual([(42,)], db.execute('SELECT * FROM retained').fetchall())
+        self.assertEqual(credential_secret, (backups[0] / 'credential-encryption.key').read_bytes())
+        self.assertEqual(0o600, stat.S_IMODE((backups[0] / 'credential-encryption.key').stat().st_mode))
         up = next(args for args in self.commands() if '--wait-timeout' in args)
         self.assertIn('--wait', up)
 

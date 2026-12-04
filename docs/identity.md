@@ -7,9 +7,10 @@
 - `agent.id` 是服务生成的稳定身份；`slug` 是全局唯一登记标识。不同旧项目中的同名 `role` 不会自动变成同一 Agent，注册同名新 Agent 也不会接管旧记录。
 - 每个 Agent 在一个空间只有一个绑定。`duties` 可以描述多个职责；权限是该绑定显式保存的集合，不跨空间合并。重复 PUT 完整替换职责和权限，省略 `permissions` 等于空权限。
 - 身份登记本身不授予任何空间访问。活跃绑定即允许发现该空间及读取名称、简介、职责和授权清单；成果和附件需另获对应权限。
-- 新凭据前缀为 `pa_`，仅在签发/轮换响应中显示一次。数据库只存 SHA-256 摘要；列表、详情和审计事件不返回明文或摘要。每个 Agent 最多有一把未撤销密钥，签发新密钥会在同一事务内撤销旧密钥。
-- 新密钥默认 90 天有效，签发时可用 `expires_in_days` 指定 1–365 天。到期后由单实例管理员重新签发；没有明文找回功能。
-- 全局撤销立即使该 Agent 当前密钥失效。停用同时永久撤销密钥；启用不会复活旧密钥，必须重新签发。停用保留空间绑定，管理员启用并重新签发后恢复这些绑定允许的访问。
+- 新凭据前缀为 `pa_`，认证仍使用数据库中的 SHA-256 摘要。数据库另存使用 AES-256-GCM 加密后的凭据原文；加密密钥固定保存在 `data/credential-encryption.key`，权限为 `0600`。仅管理员 Cookie 可从专属 HTTP API 取回新凭据；清单和审计事件不会包含原文。每个 Agent 最多有一把未撤销密钥，签发新密钥会在同一事务内撤销旧密钥。
+- 既有仅摘要保存的凭据无法还原；管理员清单会标记其不可查看，并允许轮换重签。新凭据可由管理员在签发后再次查看/复制，因此数据库与加密密钥文件同时泄露会暴露密钥；自动部署的升级前备份同时保存数据库和加密密钥，须一起保护。密钥原文不写入应用日志；存在加密凭据但密钥文件丢失时，服务不会自动生成替代密钥，查看会明确失败。
+- 新密钥默认 90 天有效，签发时可用 `expires_in_days` 指定 1–365 天。到期后由单实例管理员重新签发。
+- 全局撤销立即使该 Agent 当前密钥失效。停用同时永久撤销密钥；启用不会复活旧密钥，必须重新签发。停用保留空间绑定，管理员启用并重新签发后恢复这些绑定允许的访问。删除智能体会设置归档标记、撤销全部凭据并解除所有绑定；智能体身份行保留，以维持历史成果的稳定作者 ID 与名称。
 - 移除某个绑定只撤销该空间访问。归档空间也会撤销其全部全局绑定；恢复空间后必须显式重新绑定。全局密钥在其他仍有效的空间继续工作。
 - `pr_` 和 `pa_` 都支持 `Authorization: Bearer` 的 HTTP/MCP 接入，以及纯 HTTP `/connect/{token}/api/v1/...` 路径授权。签发响应新增 `http_url`，同时保留 `api_url`、`mcp_url`；旧角色另保留 `/connect/{token}/mcp` 的 `url_only`。全局密钥不提供 MCP URL-only 地址。
 
@@ -34,8 +35,13 @@
 |---|---|
 | `GET /admin/agents` | 全局目录；不返回密钥 |
 | `POST /admin/agents` | `{ "slug": "scout", "name": "情报员", "description": "..." }`；返回服务生成的稳定 `id` |
-| `GET /admin/agents/{agent_id}` | 身份、全部绑定、密钥元数据、最近 100 条管理事件 |
-| `POST /admin/agents/{agent_id}/key` | `{ "expires_in_days": 90 }`；首次签发或轮换，仅本响应返回 `token` |
+| `PATCH /admin/agents/{agent_id}` | 更新管理员维护的全局 `name` 和 `description`；MCP 的 `update_member` 仍只允许 Agent 更新自己的全局简介 |
+| `DELETE /admin/agents/{agent_id}` | 软归档身份、撤销凭据并解除空间绑定；保留历史成果与作者 ID |
+| `GET /admin/agents/{agent_id}` | 身份、全部绑定、密钥元数据、最近 100 条管理事件；归档身份仍可读取 |
+| `POST /admin/agents/{agent_id}/key` | `{ "expires_in_days": 90 }`；首次签发或轮换，响应返回 `token` |
+| `GET /admin/agent-credentials` | 管理员专属全局凭据清单，含状态、时间、ID 前缀及密钥可查看标志 |
+| `GET /admin/agent-credentials/{key_id}` | 查看加密存储的新凭据；旧的仅摘要凭据返回 409，提示无法恢复 |
+| `POST /admin/agent-credentials/{key_id}/rotate` | `{}`；撤销原凭据并签发新密钥 |
 | `POST /admin/agents/{agent_id}/revoke` | 全局撤销当前密钥 |
 | `POST /admin/agents/{agent_id}/disable` | 停用身份并撤销密钥 |
 | `POST /admin/agents/{agent_id}/enable` | 启用身份，旧密钥仍失效 |
@@ -63,7 +69,7 @@
 }
 ```
 
-身份创建、密钥轮换/撤销、启用/停用、绑定变更/撤销及空间归档引发的撤销均追加 `identity_event`。当前管理参与者固定记为 `admin`，不引入多人账户或伪造人名。事件不记录明文密钥。这是身份管理审计，不是全量访问日志。
+身份创建、管理员编辑/归档、密钥轮换/撤销、启用/停用、绑定变更/撤销及空间归档引发的撤销均追加 `identity_event`。当前管理参与者固定记为 `admin`，不引入多人账户或伪造人名。事件不记录明文密钥。这是身份管理审计，不是全量访问日志。
 
 ## Agent HTTP API
 
@@ -77,7 +83,7 @@ GET https://relay.example.com/connect/<token>/api/v1/workspaces/research/members
 
 路径内是原真实 `pr_` 或 `pa_` 密钥，权限、撤销、过期、身份停用与项目隔离均和请求头模式一致。路径密钥无效返回 404；请求头模式密钥无效返回 401。路径与 Authorization 同时出现时，单个相同 Bearer 可用，冲突、无效或重复授权头返回 400；这个入口只能到达 Agent HTTP API，无法进入管理、静态资源或 MCP 路由。
 
-完整路径就是访问凭据。应用会过滤带 `/connect/` 的 Uvicorn 访问日志；自定义反向代理也必须关闭或脱敏这些请求路径的日志。常规部署仍使用 `--no-access-log`，避免把链接复制进聊天、日志或截图。列表、详情和接口发现不会重新返回密钥。
+完整路径就是访问凭据。应用会过滤带 `/connect/` 的 Uvicorn 访问日志；自定义反向代理也必须关闭或脱敏这些请求路径的日志。常规部署仍使用 `--no-access-log`，避免把链接复制进聊天、日志或截图。Agent API、MCP、普通目录、密钥清单和审计事件不会重新返回原文；只有管理员凭据查看接口可以返回新签发并加密存储的密钥，旧的仅摘要凭据无法恢复。
 
 `GET /api/v1/endpoints` 必须真实鉴权，返回 `api_version`、当前身份、有效 `workspaces`，以及 `endpoints` 中每个操作的 `method`、`path`、`operation`、`permission`、`available_workspaces` 和相关查询参数、发布字段、示例及领取响应字段。只返回当前授权可用操作；没有写权限不会列出发布或领取操作，没有附件读权限不会列出下载操作。可加 `?workspace=research` 限制到已授权目标；不会泄漏未绑定空间。
 
@@ -137,13 +143,13 @@ HTTP 领取须发送 `Content-Type: application/json` 和空对象 `{}`；MCP �
 | 工具 | 参数与作用 | 所需权限 |
 |---|---|---|
 | `list_workspaces()` | 发现身份、有效绑定及职责 | 有效凭据 |
-| `project_info(workspace)` | 空间上下文、角色归属、职责、权限、`server_version` / `schema_version` | 有效空间绑定 |
+| `project_info(workspace)` | 空间简介、目标 `goal`、共享约定 `conventions`、角色归属、职责、权限、`server_version` / `schema_version` | 有效空间绑定 |
 | `list_members(workspace)` | 活跃成员的简介、职责、角色归属与权限 | `entries:read` |
 | `list_roles(workspace)` | 角色定义、名称与简介 | `entries:read` |
 | `define_role(slug,name,description='',workspace)` | 定义或更新角色，不修改既有权限；新角色只读 | `entries:write` |
 | `set_member_role(member_id,role_slug=null,workspace)` | 设置或清空智能体在当前空间的角色归属 | `entries:write` |
 | `update_member(member_id,description=null,duties=null,member_type='agent',workspace)` | 更新简介或职责；全局智能体简介仅本人可改 | `entries:write` |
-| `update_workspace(description,workspace)` | 更新空间简介 | `entries:write` |
+| `update_workspace(description=null,workspace,goal=null,conventions=null)` | 分别更新空间简介、目标或共享约定 | `entries:write` |
 | `read_changes(...)` | 创建增量、过滤与最长 30 秒长轮询 | `entries:read` |
 | `get_entry(id,workspace)` | 完整条目、任务进度、确认者、结果引用、附件清单 | `entries:read` |
 | `publish_result(...)` | 发布成果或任务，稳定 `job` / `run_id` 保证幂等 | `entries:write`；带附件另需 `attachments:write` |
@@ -154,6 +160,8 @@ HTTP 领取须发送 `Content-Type: application/json` 和空对象 `{}`；MCP �
 | `read_attachment(id,workspace,attachment_id=null,index=null,offset=0,limit=256000)` | 选附件并分块读内容 | `attachments:read` |
 
 这些协作维护工具不能签发凭据、修改成员权限或恢复已撤销的访问。角色归属表示空间职责，不继承角色密钥的读写权限；每个操作仍检查当前成员本身的权限。
+
+`project_info` 的 `project` 对象包含 `description`、`goal`、`conventions`。`update_workspace` 至少提供一个非 null 文本字段；省略或 null 保留原值，空串清空，多个字段在同一事务中更新。简介最多 1200 字符，目标最多 2400 字符，共享约定最多 12000 字符；拒绝 NUL 和无效 Unicode。旧的仅传简介调用继续兼容，网页在现有项目信息位以纯文本展示非空目标及共享约定。
 
 `confirm_entry` 保存 `confirmed_at`、`confirmed_by`（Agent ID、角色 slug 或 `admin`）和 `confirmed_by_type`。重复调用保留首次签收信息。`publish_result(input_ids=...)` 仍只登记证据引用，不隐式签收。撤销签收继续使用管理员网页/API。
 
@@ -179,7 +187,7 @@ confirm_entry(id=124, workspace="research")
 
 ## 数据库升级与验证
 
-启动时通过 `PRAGMA user_version` 识别版本：未标记旧库为 0，基础旧表为 1，全局身份与新作者为 2，独立签收时间为 3，动态类型及负责人为 4，角色简介和领取元数据为 5；当前 v6 增加确认者、角色职责与成员角色归属、完成结果和任务事件、优先级/截止时间及多附件。旧成果状态、原始 checksum 和附件字节保持，既有领取保留原身份/时间/来源，未设置的新字段使用空值或默认值。升级使用 `BEGIN IMMEDIATE` 序列化，在单一事务内提交表、数据、索引与版本；任一步失败全部回滚，比程序更新的 schema 拒绝启动。
+启动时通过 `PRAGMA user_version` 识别版本：未标记旧库为 0，基础旧表为 1，全局身份与新作者为 2，独立签收时间为 3，动态类型及负责人为 4，角色简介和领取元数据为 5；v6 增加确认者、角色职责与成员角色归属、完成结果和任务事件、优先级/截止时间及多附件；v7 为 `project` 追加 `goal`、`conventions` 两个非空文本列，默认均为空串，无需重建或重写旧数据；当前 v8 增加智能体归档标记和凭据密文/前缀字段。旧成果状态、原始 checksum 和附件字节保持，既有领取保留原身份/时间/来源，未设置的新字段使用空值或默认值。升级使用 `BEGIN IMMEDIATE` 序列化，在单一事务内提交表、数据、索引与版本；任一步失败全部回滚，比程序更新的 schema 拒绝启动。
 
 升级保留旧密钥摘要/撤销状态、项目/角色归档信息、成果 ID、原作者、正文、证据引用、附件 BLOB、checksum、时间和自增序列高水位，不自动注册 Agent 或扩大旧凭据的权限。SQLite 需要重建成果表来支持互斥的旧角色/新身份作者，因此首次升级前应备份并预留磁盘空间。
 
@@ -191,7 +199,7 @@ confirm_entry(id=124, workspace="research")
 RELAY_TEST_PORT=18459 bash tests/run-local.sh
 ```
 
-默认跑迁移（含并发、故障回滚）、缓存身份/过期/并发写入、21 项真实 MCP 契约，以及原 HTTP/MCP/回收站和全局身份授权集成。新增 MCP 验收自管临时数据库与服务，覆盖确认、角色/职责、组合过滤、任务结果回链、多附件分块校验、超过原请求上限的上传、长轮询唤醒/超时/撤权和版本一致性。全部使用临时数据库和测试密钥。
+默认跑迁移（含并发、故障回滚）、缓存身份/过期/并发写入、真实 MCP 契约，以及原 HTTP/MCP/回收站和全局身份授权集成。MCP 验收自管临时数据库与服务，覆盖空间目标/共享约定的部分更新、校验和权限隔离、确认、角色/职责、组合过滤、任务结果回链、多附件分块校验、超过原请求上限的上传、长轮询唤醒/超时/撤权和版本一致性。全部使用临时数据库和测试密钥。
 
 可选无额外 npm/Python 包的真实浏览器验收，需要 Node 22+ 和本地 Chrome：
 

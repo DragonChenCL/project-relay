@@ -124,7 +124,19 @@ def collaboration_features(c):
     c.execute('CREATE INDEX task_event_entry ON task_event(entry_id,id DESC)')
 
 
-MIGRATIONS = (legacy, global_agents, entry_confirmation, entry_assignment, entry_claims, collaboration_features)
+def workspace_context(c):
+    c.execute("ALTER TABLE project ADD COLUMN goal TEXT NOT NULL DEFAULT ''")
+    c.execute("ALTER TABLE project ADD COLUMN conventions TEXT NOT NULL DEFAULT ''")
+
+
+def agent_archive_and_credential_cipher(c):
+    c.execute('ALTER TABLE agent ADD COLUMN archived_at TEXT')
+    c.execute('ALTER TABLE agent_credential ADD COLUMN encrypted_token TEXT')
+    c.execute('ALTER TABLE agent_credential ADD COLUMN token_prefix TEXT')
+
+
+MIGRATIONS = (legacy, global_agents, entry_confirmation, entry_assignment, entry_claims, collaboration_features,
+              workspace_context, agent_archive_and_credential_cipher)
 SCHEMA_VERSION = len(MIGRATIONS)
 
 

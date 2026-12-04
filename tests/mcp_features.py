@@ -215,6 +215,17 @@ class MCPFeatureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({key: before[key] for key in IMMUTABLE if key in before},
                          {key: after[key] for key in IMMUTABLE if key in after})
 
+    def workspace_metadata_snapshot(self):
+        """Compare all fixture identities, grants and keys, not just the caller."""
+        self.assertEqual(self.db.parent, self.fixture_root)
+        tables = ('project', 'role', 'agent', 'project_agent', 'credential',
+                  'agent_credential', 'identity_event')
+        with sqlite3.connect(self.db.as_uri() + '?mode=ro', uri=True) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute('BEGIN')
+            return {table: [dict(row) for row in connection.execute(
+                f'SELECT * FROM {table} ORDER BY rowid')] for table in tables}
+
     async def member(self, member_id, *, member_type='agent', **kwargs):
         members = (await self.call('list_members', **kwargs))['members']
         return next(row for row in members if row['id'] == member_id and row['type'] == member_type)
@@ -797,6 +808,178 @@ class MCPFeatureTests(unittest.IsolatedAsyncioTestCase):
                              'file_base64': base64.b64encode(first + b'x').decode()}],
         }, error=True)
         print('MCP request body above 5.3 MB accepted; 2 x 2,000,000-byte files and 8-file boundary verified')
+
+    @protocol_case
+    async def test_22_workspace_context_schema_is_discoverable_and_defaults_are_empty(self):
+        expected = {'slug': self.workspace, 'name': self.workspace,
+                    'description': '', 'goal': '', 'conventions': ''}
+        for token, url_only in ((self.token, False), (self.role_keys['writer']['token'], False),
+                                (self.role_keys['writer']['token'], True)):
+            with self.subTest(legacy=token != self.token, url_only=url_only):
+                session = await self.session(token, url_only=url_only)
+                tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+                schema = tools['update_workspace'].inputSchema
+                properties = schema['properties']
+                self.assertEqual(set(properties), {'description', 'workspace', 'goal', 'conventions'})
+                self.assertEqual(list(properties)[:2], ['description', 'workspace'])
+                for field in ('description', 'goal', 'conventions'):
+                    self.assertNotIn(field, schema.get('required', []))
+                    self.assertIn('default', properties[field])
+                    self.assertIsNone(properties[field]['default'])
+                    self.assertEqual({option.get('type') for option in properties[field]['anyOf']},
+                                     {'string', 'null'})
+                context = await self.call('project_info', token=token, url_only=url_only)
+                self.assertEqual(context['schema_version'], 8)
+                self.assertEqual(context['project'], expected)
+        for token in (self.reader_token, self.role_keys['reader']['token']):
+            self.assertEqual((await self.call('project_info', token=token))['project'], expected)
+        admin_project = (await self.req(self.p))['project']
+        self.assertEqual({field: admin_project[field] for field in expected}, expected)
+
+    @protocol_case
+    async def test_23_workspace_context_partial_updates_clear_and_isolate_without_security_changes(self):
+        expected_snapshot = self.workspace_metadata_snapshot()
+        projects = {row['slug']: row for row in expected_snapshot['project']}
+        cases = [
+            (self.workspace, {'goal': '共同目标 🎯', 'conventions': '共享约定\n保留证据'},
+             {'goal': '共同目标 🎯', 'conventions': '共享约定\n保留证据'}),
+            (self.workspace, {'description': None, 'goal': 'Revised goal', 'conventions': None},
+             {'goal': 'Revised goal'}),
+            (self.workspace, {'goal': None, 'conventions': 'Revised conventions'},
+             {'conventions': 'Revised conventions'}),
+            (self.workspace, {'description': 'Legacy description-only update'},
+             {'description': 'Legacy description-only update'}),
+            (self.other_workspace, {'goal': 'Other workspace goal', 'conventions': 'Other rules'},
+             {'goal': 'Other workspace goal', 'conventions': 'Other rules'}),
+            (self.workspace, {'description': None, 'goal': '', 'conventions': None}, {'goal': ''}),
+            (self.workspace, {'description': None, 'goal': None, 'conventions': ''}, {'conventions': ''}),
+            (self.workspace, {'description': ''}, {'description': ''}),
+        ]
+        for workspace, arguments, changes in cases:
+            with self.subTest(workspace=workspace, fields=tuple(arguments), changes=changes):
+                result = await self.call('update_workspace', arguments, workspace=workspace)
+                projects[workspace].update(changes)
+                expected = {field: projects[workspace][field]
+                            for field in ('slug', 'name', 'description', 'goal', 'conventions')}
+                self.assertEqual(result, {'project': expected})
+                self.assertEqual((await self.call('project_info', workspace=workspace))['project'], expected)
+                admin_project = (await self.req('/admin/projects/' + workspace))['project']
+                self.assertEqual({field: admin_project[field] for field in expected}, expected)
+                self.assertEqual(self.workspace_metadata_snapshot(), expected_snapshot)
+        for workspace in (self.workspace, self.other_workspace):
+            expected = {field: projects[workspace][field]
+                        for field in ('slug', 'name', 'description', 'goal', 'conventions')}
+            self.assertEqual((await self.call('project_info', workspace=workspace))['project'], expected)
+
+    @protocol_case
+    async def test_24_workspace_context_legacy_bearer_and_url_only_preserve_all_grants_and_keys(self):
+        expected_snapshot = self.workspace_metadata_snapshot()
+        project = next(row for row in expected_snapshot['project'] if row['slug'] == self.workspace)
+        for url_only in (False, True):
+            with self.subTest(url_only=url_only):
+                session = await self.session(self.role_keys['writer']['token'], url_only=url_only)
+                # Legacy callers may still omit workspace and send only description.
+                for arguments in (
+                    {'goal': 'Legacy goal ' + str(url_only), 'conventions': 'Legacy shared rules'},
+                    {'description': 'Legacy description ' + str(url_only)},
+                ):
+                    result = await session.call_tool('update_workspace', arguments)
+                    self.assertFalse(result.isError, result.model_dump_json()[:1600])
+                    project.update(arguments)
+                    expected = {field: project[field]
+                                for field in ('slug', 'name', 'description', 'goal', 'conventions')}
+                    self.assertEqual(result.structuredContent or json.loads(result.content[0].text),
+                                     {'project': expected})
+                    self.assertEqual((await self.call('project_info', token=self.role_keys['writer']['token'],
+                                                      url_only=url_only))['project'], expected)
+                    self.assertEqual(self.workspace_metadata_snapshot(), expected_snapshot)
+                attempt = await session.call_tool('update_workspace', {
+                    'goal': 'Only metadata may change', 'permissions': [], 'write_access': False,
+                    'token': 'forged', 'keys': ['forged'],
+                })
+                if not attempt.isError:
+                    project['goal'] = 'Only metadata may change'
+                    expected = {field: project[field]
+                                for field in ('slug', 'name', 'description', 'goal', 'conventions')}
+                    self.assertEqual(attempt.structuredContent or json.loads(attempt.content[0].text),
+                                     {'project': expected})
+                self.assertEqual(self.workspace_metadata_snapshot(), expected_snapshot)
+        self.assertEqual((await self.call('project_info', workspace=self.other_workspace))['project'],
+                         {'slug': self.other_workspace, 'name': self.other_workspace,
+                          'description': '', 'goal': '', 'conventions': ''})
+
+    @protocol_case
+    async def test_25_workspace_context_rechecks_readonly_scope_permissions_and_binding(self):
+        changes = {'description': 'Must not persist', 'goal': 'Forbidden goal',
+                   'conventions': 'Forbidden conventions'}
+        await self.call('update_workspace', {'goal': 'Authorized goal', 'conventions': 'Authorized rules'},
+                        token=self.worker_token)
+        before = self.workspace_metadata_snapshot()
+        for token, url_only in ((self.reader_token, False), (self.role_keys['reader']['token'], False),
+                                (self.role_keys['reader']['token'], True)):
+            await self.call('update_workspace', changes, token=token, url_only=url_only, error=True)
+            self.assertEqual(self.workspace_metadata_snapshot(), before)
+        session = await self.session()
+        for selector in ({}, {'workspace': None}, {'workspace': ''}):
+            result = await session.call_tool('update_workspace', {**changes, **selector})
+            self.assertTrue(result.isError, 'global keys must explicitly select a valid workspace')
+            self.assertEqual(self.workspace_metadata_snapshot(), before)
+        for token, url_only in ((self.worker_token, False), (self.role_keys['writer']['token'], False),
+                                (self.role_keys['writer']['token'], True)):
+            await self.call('update_workspace', changes, token=token, url_only=url_only,
+                            workspace=self.other_workspace, error=True)
+            self.assertEqual(self.workspace_metadata_snapshot(), before)
+        # The worker session already wrote successfully; cached authorization must not survive changes.
+        for permissions in (READ, []):
+            await self.req(self.p + '/agents/' + self.worker['id'], 'PUT', {'permissions': permissions})
+            before = self.workspace_metadata_snapshot()
+            await self.call('update_workspace', changes, token=self.worker_token, error=True)
+            self.assertEqual(self.workspace_metadata_snapshot(), before)
+        await self.req(self.p + '/agents/' + self.worker['id'], 'PUT', {'permissions': ALL})
+        await self.call('update_workspace', {'goal': 'Write access restored'}, token=self.worker_token)
+        await self.req(self.p + '/agents/' + self.worker['id'], 'DELETE')
+        before = self.workspace_metadata_snapshot()
+        await self.call('update_workspace', changes, token=self.worker_token, error=True)
+        self.assertEqual(self.workspace_metadata_snapshot(), before)
+        self.assertEqual((await self.call('project_info'))['project']['goal'], 'Write access restored')
+        self.assertEqual((await self.call('project_info'))['project']['conventions'], 'Authorized rules')
+
+    @protocol_case
+    async def test_26_workspace_context_limits_types_and_empty_updates_are_atomic(self):
+        maximum = {'description': '简' * 1200, 'goal': '🎯' * 2400, 'conventions': '共享约定' * 3000}
+        expected_snapshot = self.workspace_metadata_snapshot()
+        project = next(row for row in expected_snapshot['project'] if row['slug'] == self.workspace)
+        result = await self.call('update_workspace', maximum)
+        project.update(maximum)
+        expected = {field: project[field]
+                    for field in ('slug', 'name', 'description', 'goal', 'conventions')}
+        self.assertEqual(result, {'project': expected})
+        self.assertEqual((await self.call('project_info'))['project'], expected)
+        self.assertEqual(self.workspace_metadata_snapshot(), expected_snapshot)
+        invalid = [
+            ('omitted', {}),
+            ('description-null', {'description': None}),
+            ('goal-null', {'goal': None}),
+            ('conventions-null', {'conventions': None}),
+            ('all-null', {'description': None, 'goal': None, 'conventions': None}),
+            ('privilege-fields-only', {'permissions': ALL, 'keys': ['forged']}),
+        ]
+        for field, limit in (('description', 1200), ('goal', 2400), ('conventions', 12000)):
+            for label, value in (('too-long', '界' * (limit + 1)), ('nul', 'before\x00after'),
+                                 ('number', 123), ('boolean', False), ('list', []), ('object', {})):
+                # Valid sibling fields must not persist when any one field is rejected.
+                invalid.append((field + '-' + label, {
+                    'description': 'Partial description must not persist',
+                    'goal': 'Partial goal must not persist',
+                    'conventions': 'Partial conventions must not persist', field: value,
+                }))
+        for label, arguments in invalid:
+            with self.subTest(invalid=label):
+                await self.call('update_workspace', arguments, error=True)
+                self.assertEqual(self.workspace_metadata_snapshot(), expected_snapshot)
+        self.assertEqual((await self.call('project_info'))['project'], expected)
+        admin_project = (await self.req(self.p))['project']
+        self.assertEqual({field: admin_project[field] for field in expected}, expected)
 
 
 if __name__ == '__main__':

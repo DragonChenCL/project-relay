@@ -48,6 +48,7 @@ RELAY_ORIGIN=https://relay.example.com
 data/
   deploy.env                 部署配置
   admin-key                  管理员密钥，首次生成后保留
+  credential-encryption.key  全局智能体凭据加密密钥，创建后保留（0600）
   relay.db                   SQLite 数据库，包含成果、引用和附件
   relay.db-wal               SQLite 运行时文件，可能存在
   relay.db-shm               SQLite 运行时文件，可能存在
@@ -55,6 +56,7 @@ data/
     <UTC时间>-<随机后缀>/
       relay.db               升级前的一致性数据库备份
       admin-key              与该备份配套的管理员密钥
+      credential-encryption.key  若已创建，则与密文数据库配套
 ```
 
 目录和新文件分别使用 0700/0600 权限，`data/` 不进入 Git。镜像构建采用文件白名单，不包含 `data/`、`.relay/`、`.git/`、虚拟环境、测试输出或本地凭据。容器应用目录只读，临时文件使用 tmpfs；业务持久化内容仍在绑定的数据目录中。

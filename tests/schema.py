@@ -27,8 +27,11 @@ def with_claim_defaults(table: str, rows: list[dict]) -> list[dict]:
     defaults = {
         'entry': {**CLAIM_DEFAULTS, 'confirmed_by': None, 'confirmed_by_type': None,
                   'completed_at': None, 'result_ids': '[]', 'priority': None, 'due_at': None},
+        'project': {'goal': '', 'conventions': ''},
         'role': {'description': '', 'duties': ''},
         'project_agent': {'role_slug': None},
+        'agent': {'archived_at': None},
+        'agent_credential': {'encrypted_token': None, 'token_prefix': None},
     }.get(table, {})
     result = [{**defaults, **row} for row in rows]
     if table == 'entry':
@@ -86,6 +89,62 @@ def create_legacy(c: sqlite3.Connection, *, archived_columns: bool, high_sequenc
     c.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (high_sequence, 'entry'))
 
 
+def create_v6(c: sqlite3.Connection) -> None:
+    """Build a genuine v6 database, including archived and global-agent data."""
+    create_legacy(c, archived_columns=True, high_sequence=1100)
+    for migration in relay_schema.MIGRATIONS[:6]:
+        migration(c)
+    c.execute('PRAGMA user_version=6')
+    c.execute("UPDATE project SET description='工作空间简介\n保留原文' WHERE slug='alpha'")
+    c.execute("UPDATE role SET description='角色简介',duties='收集证据与交班' WHERE project='alpha'")
+    c.executemany('INSERT INTO agent(id,slug,name,description,created_at,disabled_at) VALUES(?,?,?,?,?,?)', [
+        ('a', 'agent-a', 'Active agent', 'Global description', 'registered', None),
+        ('b', 'agent-b', 'Archived member', 'Historical description', 'registered', 'disabled'),
+    ])
+    c.executemany('''INSERT INTO agent_credential(id,digest,agent_id,created_at,expires_at,revoked)
+        VALUES(?,?,?,?,?,?)''', [
+        ('global-active', 'global-digest-active', 'a', 'issued', 'expires', 0),
+        ('global-revoked', 'global-digest-revoked', 'b', 'issued', 'expires', 1),
+    ])
+    c.executemany('''INSERT INTO project_agent(
+        project,agent_id,duties,permissions,created_at,updated_at,revoked_at,role_slug)
+        VALUES(?,?,?,?,?,?,?,?)''', [
+        ('alpha', 'a', '负责证据核验', '["entries:read","entries:write","attachments:read","attachments:write"]',
+         'bound', 'updated', None, 'scout'),
+        ('beta', 'b', 'Archived duties', '["entries:read"]', 'bound', 'updated', 'revoked', 'scout'),
+    ])
+    c.executemany('''INSERT INTO identity_event(agent_id,project,action,actor,details,created_at)
+        VALUES(?,?,?,?,?,?)''', [
+        ('a', 'alpha', 'bound', 'admin', '{"role_slug":"scout"}', 'bound'),
+        ('b', 'beta', 'revoked', 'admin', '{"reason":"archived"}', 'revoked'),
+    ])
+    c.execute('''INSERT INTO entry(
+        id,project,role,agent_id,job,run_id,status,title,body,source_url,inputs,checksum,created_at)
+        VALUES(1001,'alpha',NULL,'a','global','rich-v6','result','Global evidence','正文与附件',
+               'https://example.invalid/global','[7,8]',?,'published')''', ('d' * 64,))
+    c.execute('''UPDATE entry SET kind='task',assignee_type='agent',assignee_id='a',
+        claimed_by_type='agent',claimed_by_id='a',claimed_at='claimed',claim_source='self',
+        confirmed_at='received',confirmed_by='scout',confirmed_by_type='role',
+        completed_at='completed',result_ids='[1001]',priority=5,due_at='2026-12-05T12:00:00+00:00'
+        WHERE id=8''')
+    c.execute("UPDATE entry SET kind='task',assignee_type='role',assignee_id='scout',priority=0 WHERE id=18")
+    import hashlib
+    for position, blob in enumerate((b'\x00global\xff', '另一份附件'.encode())):
+        c.execute('''INSERT INTO entry_attachment(entry_id,position,file_name,file_blob,checksum)
+            VALUES(1001,?,?,?,?)''',
+                  (position, f'evidence-{position}.bin', blob, hashlib.sha256(blob).hexdigest()))
+    c.executemany('''INSERT INTO task_event(entry_id,action,actor_type,actor_id,result_ids,created_at)
+        VALUES(8,?,?,?,?,?)''', [
+        ('claimed', 'role', 'scout', '[]', 'first-claim'),
+        ('released', 'role', 'scout', '[]', 'released'),
+        ('claimed', 'agent', 'a', '[]', 'claimed'),
+        ('completed', 'agent', 'a', '[1001]', 'completed'),
+    ])
+    for table, sequence in (('entry', 1200), ('entry_attachment', 1300),
+                            ('identity_event', 1400), ('task_event', 1500)):
+        c.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (sequence, table))
+
+
 def rows_as_dicts(c: sqlite3.Connection, table: str) -> list[dict]:
     return [dict(row) for row in c.execute(f'SELECT * FROM {table} ORDER BY rowid')]
 
@@ -107,6 +166,16 @@ def legacy_snapshot(c: sqlite3.Connection) -> dict:
 def table_names(c: sqlite3.Connection) -> set[str]:
     return {r['name'] for r in c.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+
+
+def database_snapshot(c: sqlite3.Connection) -> dict:
+    return {
+        'version': c.execute('PRAGMA user_version').fetchone()[0],
+        'schema': [tuple(row) for row in c.execute(
+            'SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name')],
+        'data': {table: rows_as_dicts(c, table) for table in table_names(c)},
+        'sequences': rows_as_dicts(c, 'sqlite_sequence'),
+    }
 
 
 class SchemaMigrationTests(unittest.TestCase):
@@ -133,6 +202,11 @@ class SchemaMigrationTests(unittest.TestCase):
         self.assertTrue(all(dict(row) == CLAIM_DEFAULTS for row in c.execute(
             'SELECT claimed_by_type,claimed_by_id,claimed_at,claim_source FROM entry')))
         self.assertTrue(all(row['description'] == '' for row in c.execute('SELECT description FROM role')))
+        project_columns = {row['name']: row for row in c.execute('PRAGMA table_info(project)')}
+        for name in ('goal', 'conventions'):
+            column = project_columns[name]
+            self.assertEqual((column['type'], column['notnull'], column['dflt_value']), ('TEXT', 1, "''"))
+            self.assertTrue(all(row[name] == '' for row in c.execute(f'SELECT {name} FROM project')))
         self.assertEqual(c.execute('SELECT count(*) FROM agent_credential').fetchone()[0], 0)
         self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
         for table in ('project', 'role'):
@@ -432,6 +506,26 @@ class SchemaMigrationTests(unittest.TestCase):
             self.assertEqual({table: rows_as_dicts(c, table) for table in table_names(c)}, snapshot)
             c.close()
 
+    def test_v6_agent_credential_migration_keeps_digest_only_records_unrecoverable(self) -> None:
+        with tempfile.TemporaryDirectory(prefix='relay-schema-v6-') as tmp:
+            c = connect(Path(tmp) / 'v6.sqlite')
+            create_legacy(c, archived_columns=False, high_sequence=1001)
+            for migration in relay_schema.MIGRATIONS[:6]:
+                migration(c)
+            c.execute('PRAGMA user_version=6')
+            c.execute("INSERT INTO agent(id,slug,name,description,created_at) VALUES('a','agent-a','A','History author','before')")
+            c.execute("INSERT INTO agent_credential(id,digest,agent_id,created_at,expires_at) VALUES('0123456789abcdef','digest-only','a','created','9999-01-01T00:00:00+00:00')")
+            before_agent = dict(c.execute("SELECT * FROM agent WHERE id='a'").fetchone())
+            before_key = dict(c.execute("SELECT * FROM agent_credential WHERE id='0123456789abcdef'").fetchone())
+            relay_schema.migrate(c)
+            self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0], relay_schema.SCHEMA_VERSION)
+            self.assertEqual({**before_agent, 'archived_at': None},
+                             dict(c.execute("SELECT * FROM agent WHERE id='a'").fetchone()))
+            self.assertEqual({**before_key, 'encrypted_token': None, 'token_prefix': None},
+                             dict(c.execute("SELECT * FROM agent_credential WHERE id='0123456789abcdef'").fetchone()))
+            self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
+            c.close()
+
     def test_v6_failure_rolls_back_binding_rebuild_attachments_and_receipts(self) -> None:
         with tempfile.TemporaryDirectory(prefix='relay-schema-v6-rollback-') as tmp:
             c = connect(Path(tmp) / 'v5.sqlite')
@@ -457,6 +551,138 @@ class SchemaMigrationTests(unittest.TestCase):
             self.assertEqual(c.execute('SELECT count(*) FROM entry_attachment').fetchone()[0], 1)
             self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
             c.close()
+
+    def test_v6_to_v7_preserves_archived_projects_rich_data_and_sequences(self) -> None:
+        with tempfile.TemporaryDirectory(prefix='relay-schema-v6-context-') as tmp:
+            c = connect(Path(tmp) / 'v6.sqlite')
+            create_v6(c)
+            before = database_snapshot(c)
+            project_columns = [dict(row) for row in c.execute('PRAGMA table_info(project)')]
+            self.assertEqual(before['version'], 6)
+            self.assertFalse({'goal', 'conventions'} & {row['name'] for row in project_columns})
+            self.assertIsNotNone(before['data']['project'][1]['archived_at'])
+            self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
+
+            with mock.patch.object(relay_schema, 'MIGRATIONS', relay_schema.MIGRATIONS[:7]), \
+                    mock.patch.object(relay_schema, 'SCHEMA_VERSION', 7):
+                relay_schema.migrate(c)
+
+            after = database_snapshot(c)
+            self.assertEqual(after['version'], 7)
+            expected_data = {**before['data'], 'project': with_claim_defaults('project', before['data']['project'])}
+            self.assertEqual(after['data'], expected_data)
+            self.assertEqual(after['sequences'], before['sequences'])
+            self.assertEqual([row for row in after['schema'] if row[1] != 'project'],
+                             [row for row in before['schema'] if row[1] != 'project'])
+            columns = [dict(row) for row in c.execute('PRAGMA table_info(project)')]
+            self.assertEqual(columns[:-2], project_columns)
+            self.assertEqual([(row['name'], row['type'], row['notnull'], row['dflt_value'])
+                              for row in columns[-2:]],
+                             [('goal', 'TEXT', 1, "''"), ('conventions', 'TEXT', 1, "''")])
+            self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
+            c.close()
+
+    def test_workspace_context_defaults_constraints_persistence_and_reinitialization(self) -> None:
+        with tempfile.TemporaryDirectory(prefix='relay-schema-context-persistence-') as tmp:
+            path = Path(tmp) / 'context.sqlite'
+            c = connect(path)
+            relay_schema.migrate(c)
+            c.executemany('''INSERT INTO project(slug,name,description,created_at,archived_at)
+                VALUES(?,?,?,?,?)''', [
+                ('active', 'Active', '简介', 'created', None),
+                ('archived', 'Archived', '历史简介', 'created', 'archived-at'),
+            ])
+            self.assertEqual([tuple(row) for row in c.execute(
+                'SELECT goal,conventions,typeof(goal),typeof(conventions) FROM project ORDER BY slug')],
+                [('', '', 'text', 'text'), ('', '', 'text', 'text')])
+            for name in ('goal', 'conventions'):
+                with self.subTest(column=name), self.assertRaises(sqlite3.IntegrityError):
+                    c.execute(f"UPDATE project SET {name}=NULL WHERE slug='active'")
+            contexts = [
+                ('目标：保留 Unicode、引号 \' 和换行\n第二行', '共享约定\n  保留缩进与末尾空格  ', 'active'),
+                ('归档目标', '历史约定 <script>纯文本</script>', 'archived'),
+            ]
+            c.executemany('UPDATE project SET goal=?,conventions=? WHERE slug=?', contexts)
+            self.assertEqual([tuple(row) for row in c.execute(
+                'SELECT goal,conventions,slug FROM project ORDER BY slug')], contexts)
+            expected = database_snapshot(c)
+            for _ in range(2):
+                relay_schema.migrate(c)
+                self.assertEqual(database_snapshot(c), expected)
+            c.close()
+
+            c = connect(path)
+            self.assertEqual(database_snapshot(c), expected)
+            relay_schema.migrate(c)
+            self.assertEqual(database_snapshot(c), expected)
+            self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
+            c.close()
+
+    def assert_v7_failure_rolls_back_and_retry_succeeds(self, failing_migration, *, after_version_update=False) -> None:
+        with tempfile.TemporaryDirectory(prefix='relay-schema-v7-rollback-') as tmp:
+            path = Path(tmp) / 'v6.sqlite'
+            c = connect(path)
+            create_v6(c)
+            before = database_snapshot(c)
+            migration_connection = c
+            if after_version_update:
+                def execute(statement, *args):
+                    result = c.execute(statement, *args)
+                    if statement == 'PRAGMA user_version=7':
+                        self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0], 7)
+                        raise RuntimeError('injected workspace context failure after version update')
+                    return result
+
+                migration_connection = mock.Mock(wraps=c)
+                migration_connection.execute.side_effect = execute
+            with mock.patch.object(relay_schema, 'MIGRATIONS', relay_schema.MIGRATIONS[:6] + (failing_migration,)):
+                with self.assertRaisesRegex(RuntimeError, 'injected workspace context failure'):
+                    relay_schema.migrate(migration_connection)
+            self.assertFalse(c.in_transaction)
+            self.assertEqual(database_snapshot(c), before)
+            self.assertFalse({'goal', 'conventions'} & {
+                row['name'] for row in c.execute('PRAGMA table_info(project)')})
+            c.close()
+
+            c = connect(path)
+            self.assertEqual(database_snapshot(c), before)
+            with mock.patch.object(relay_schema, 'MIGRATIONS', relay_schema.MIGRATIONS[:7]), \
+                    mock.patch.object(relay_schema, 'SCHEMA_VERSION', 7):
+                relay_schema.migrate(c)
+                after = database_snapshot(c)
+                self.assertEqual(after['version'], 7)
+                self.assertEqual(after['data'], {
+                    **before['data'], 'project': with_claim_defaults('project', before['data']['project'])})
+                self.assertEqual(after['sequences'], before['sequences'])
+                self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
+                relay_schema.migrate(c)
+                self.assertEqual(database_snapshot(c), after)
+            c.close()
+
+    def test_v7_failure_after_first_column_rolls_back_and_retry_succeeds(self) -> None:
+        def fail_after_goal(conn: sqlite3.Connection) -> None:
+            def execute(statement, *args):
+                result = conn.execute(statement, *args)
+                if statement.startswith('ALTER TABLE project ADD COLUMN goal '):
+                    self.assertIn('goal', {row['name'] for row in conn.execute('PRAGMA table_info(project)')})
+                    self.assertNotIn('conventions', {row['name'] for row in conn.execute('PRAGMA table_info(project)')})
+                    conn.execute("UPDATE project SET name='injected',goal='injected' WHERE slug='beta'")
+                    raise RuntimeError('injected workspace context failure after first column')
+                return result
+
+            failing_connection = mock.Mock(wraps=conn)
+            failing_connection.execute.side_effect = execute
+            relay_schema.workspace_context(failing_connection)
+
+        self.assert_v7_failure_rolls_back_and_retry_succeeds(fail_after_goal)
+
+    def test_v7_failure_after_both_context_fields_written_rolls_back_and_retry_succeeds(self) -> None:
+        def fail_after_context(conn: sqlite3.Connection) -> None:
+            relay_schema.workspace_context(conn)
+            conn.execute("UPDATE project SET goal='injected goal',conventions='injected conventions',description='injected'")
+            conn.execute("UPDATE entry SET body='injected' WHERE id=7")
+
+        self.assert_v7_failure_rolls_back_and_retry_succeeds(fail_after_context, after_version_update=True)
 
     def test_concurrent_initialization_is_serialized(self) -> None:
         with tempfile.TemporaryDirectory(prefix='relay-schema-concurrent-') as tmp:

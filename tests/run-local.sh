@@ -15,6 +15,7 @@ trap finish EXIT
 "$py" tests/access.py
 "$py" tests/tasks.py
 "$py" tests/claims.py
+"$py" tests/agent_admin.py
 "$py" tests/mcp_features.py
 "$py" -c 'import socket,sys; s=socket.socket(); s.bind(("127.0.0.1",int(sys.argv[1])))' "$port"
 umask 077
