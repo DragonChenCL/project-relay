@@ -45,6 +45,29 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(response.headers['Cache-Control'], 'no-store')
         return response
 
+    def assert_entry_reader_catalog(self, catalog):
+        for endpoint in catalog['endpoints']:
+            if endpoint['method'] != 'GET':
+                continue
+            if endpoint['path'].endswith('/entries/{id}'):
+                fields = endpoint['response_fields']
+                for name, expected in (('readers', {'type', 'id', 'name', 'read_at'}),
+                                       ('unread_by', {'type', 'id', 'name'})):
+                    with self.subTest(path=endpoint['path'], field=name):
+                        self.assertEqual(fields[name]['type'], 'array')
+                        item = fields[name]['items']
+                        self.assertEqual(item['type'], 'object')
+                        self.assertEqual(set(item['required']), expected)
+                        self.assertEqual(set(item['properties']), expected)
+                        self.assertEqual(set(item['properties']['type']['enum']), {'role', 'agent'})
+                        self.assertEqual(item['properties']['id']['type'], 'string')
+                        self.assertEqual(set(item['properties']['name']['type']), {'string', 'null'})
+                        if name == 'readers':
+                            self.assertEqual(item['properties']['read_at']['type'], 'string')
+            elif endpoint['path'].endswith('/entries'):
+                for name in ('response_fields', 'item_response_fields'):
+                    self.assertFalse({'readers', 'unread_by'} & endpoint.get(name, {}).keys())
+
     def test_role_path_authorization_supports_every_catalog_operation_and_preserves_bearer(self):
         key = self.issue_role()
         token = key['token']
@@ -58,6 +81,7 @@ class AccessTests(unittest.TestCase):
         catalog = self.api(token, '/endpoints').json()
         self.assertEqual(catalog['api_version'], 'v1')
         self.assertEqual(catalog['kind'], 'legacy')
+        self.assert_entry_reader_catalog(catalog)
         self.assertEqual([w['slug'] for w in catalog['workspaces']], ['one'])
         self.assertNotIn(token, json.dumps(catalog))
         self.assertNotIn('two', json.dumps(catalog))
@@ -104,6 +128,7 @@ class AccessTests(unittest.TestCase):
         identity, issued = self.issue_agent(permissions=['entries:read'])
         global_token = issued['token']
         catalog = self.api(global_token, '/endpoints').json()
+        self.assert_entry_reader_catalog(catalog)
         self.assertFalse(any(e['permission'] in ('entries:write', 'attachments:read') for e in catalog['endpoints']))
         self.assertFalse(any(e['method'] == 'POST' for e in catalog['endpoints']))
         self.api(global_token, '/workspaces/one/members')

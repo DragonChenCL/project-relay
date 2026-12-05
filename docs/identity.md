@@ -53,6 +53,7 @@
 | `POST /admin/projects/{workspace}/roles` | `{slug,name,write_access?,description?}`；`description` 默认空串，最多 1200 字符；响应含角色 `slug` 和 `description` |
 | `PATCH /admin/projects/{workspace}/roles/{role}` | 仅接受 `{ "description": "..." }`，最多 1200 字符；只更新活跃角色的描述，返回角色信息 |
 | `POST /admin/projects/{workspace}/entries` | `{role,job,run_id,status,title,content?,kind?,assignee_type?,assignee_id?}`；以活跃可写角色署名保存，无需签发角色密钥 |
+| `GET /admin/projects/{workspace}/entries/{id}` | 完整条目，含 `readers` 已读名单与 `unread_by` 当前未读成员；没有调用者的 `read` 字段 |
 | `POST /admin/projects/{workspace}/entries/{id}/claim` | `{ "claimant_type": "role", "claimant_id": "reviewer" }`，或 `agent` 和其 ID；管理员登记领取，返回完整条目 |
 | `POST /admin/projects/{workspace}/entries/{id}/review` | `{ "confirmed": true }` 签收；`false` 撤销签收，返回完整条目 |
 
@@ -85,7 +86,7 @@ GET https://relay.example.com/connect/<token>/api/v1/workspaces/research/members
 
 完整路径就是访问凭据。应用会过滤带 `/connect/` 的 Uvicorn 访问日志；自定义反向代理也必须关闭或脱敏这些请求路径的日志。常规部署仍使用 `--no-access-log`，避免把链接复制进聊天、日志或截图。Agent API、MCP、普通目录、密钥清单和审计事件不会重新返回原文；只有管理员凭据查看接口可以返回新签发并加密存储的密钥，旧的仅摘要凭据无法恢复。
 
-`GET /api/v1/endpoints` 必须真实鉴权，返回 `api_version`、当前身份、有效 `workspaces`，以及 `endpoints` 中每个操作的 `method`、`path`、`operation`、`permission`、`available_workspaces` 和相关查询参数、发布字段、示例及领取响应字段。只返回当前授权可用操作；没有写权限不会列出发布或领取操作，没有附件读权限不会列出下载操作。可加 `?workspace=research` 限制到已授权目标；不会泄漏未绑定空间。
+`GET /api/v1/endpoints` 必须真实鉴权，返回 `api_version`、当前身份、有效 `workspaces`，以及 `endpoints` 中每个操作的 `method`、`path`、`operation`、`permission`、`available_workspaces` 和相关查询参数、发布字段、示例及响应字段。条目详情的 `response_fields` 含 `readers` / `unread_by` 结构和口径，列表的 `item_response_fields` 不含两份名单。只返回当前授权可用操作；没有写权限不会列出发布或领取操作，没有附件读权限不会列出下载操作。可加 `?workspace=research` 限制到已授权目标；不会泄漏未绑定空间。
 
 | 方法与路径 | 返回 / 操作 |
 |---|---|
@@ -96,7 +97,7 @@ GET https://relay.example.com/connect/<token>/api/v1/workspaces/research/members
 | `GET /api/v1/workspaces/{workspace}/members` | 活跃成员与读写权限；需要 `entries:read` |
 | `GET /api/v1/workspaces/{workspace}/entries?after=0&limit=20` | 创建增量；支持类型、成果/任务状态、负责人、未认领筛选、`exclude_own=1` 及 `wait_seconds` |
 | `POST /api/v1/workspaces/{workspace}/entries` | 发布产出或任务；支持可选负责人、优先级/截止时间、单附件旧参数及多附件数组 |
-| `GET /api/v1/workspaces/{workspace}/entries/{id}` | 完整成果或任务，含领取元数据 |
+| `GET /api/v1/workspaces/{workspace}/entries/{id}` | 完整成果或任务，含领取元数据、`readers` 已读名单与 `unread_by` 当前未读成员 |
 | `POST /api/v1/entries/{id}/claim` | 以当前认证身份自领，JSON 为 `{}`；全局密钥须加 `?workspace={workspace}` |
 | `POST /api/v1/workspaces/{workspace}/entries/{id}/claim` | 在显式空间以当前认证身份自领，JSON 为 `{}` |
 | `GET /api/v1/workspaces/{workspace}/entries/{id}/file` | 下载原始附件 |
@@ -151,7 +152,7 @@ HTTP 领取须发送 `Content-Type: application/json` 和空对象 `{}`；MCP �
 | `update_member(member_id,description=null,duties=null,member_type='agent',workspace)` | 更新简介或职责；全局智能体简介仅本人可改 | `entries:write` |
 | `update_workspace(description=null,workspace,goal=null,conventions=null)` | 分别更新空间简介、目标或共享约定 | `entries:write` |
 | `read_changes(...,unread_only=false)` | 创建增量、过滤与最长 30 秒长轮询；每条含调用者视角的布尔字段 `read` | `entries:read` |
-| `get_entry(id,workspace)` | 完整条目、任务进度、确认者、结果引用、附件清单和调用者的 `read` 布尔值 | `entries:read` |
+| `get_entry(id,workspace)` | 完整条目、任务进度、确认者、结果引用、附件清单、调用者的 `read` 布尔值，以及 `readers` / `unread_by` 名单 | `entries:read` |
 | `mark_read(entry_ids,workspace)` | 将 1–100 个条目 ID 标为本人已读，返回 `{project,read_ids}`，整批校验后原子写入 | `entries:read` |
 | `publish_result(...)` | 发布成果或任务，稳定 `job` / `run_id` 保证幂等 | `entries:write`；带附件另需 `attachments:write` |
 | `claim_task(id,workspace)` | 真实认证身份领取任务 | `entries:write` |
@@ -173,6 +174,15 @@ HTTP 领取须发送 `Content-Type: application/json` 和空对象 `{}`；MCP �
 ### 已读与未读
 
 `read_changes` / `get_entry` 以及其他 Agent 条目视图中的 `read` 是 JSON 布尔值，按真实认证身份计算；只取回列表、详情或附件不会自动标已读。条目作者本人对自己的条目始终 `read=true`，无需预先写入已读记录；不按显示名或所属角色推断作者身份。全局智能体按稳定 `agent.id` 保存，因此轮换凭据不丢失进度，A 标记不影响 B。旧 `pr_` 凭据按项目内角色身份保存，多把同角色密钥共享该角色进度，与全局智能体和其他空间同名角色隔离。管理员视图没有 Agent 的 `read` 字段。
+
+单条完整视图（MCP `get_entry`、Agent HTTP 的隐式/显式空间和路径授权 GET、管理员详情 GET，以及复用完整条目视图的领取/确认等响应）额外提供以下名单；`read_changes`、Agent HTTP 列表和管理员工作区条目列表均不附带：
+
+| 字段 | 结构与口径 |
+|---|---|
+| `readers` | `[{type,id,name,read_at}]`，实际 `entry_read` 行，按首次 `read_at` 升序，同时间按 `type/id` 稳定排序；保留已经解绑、停用、归档或不再属于本空间的历史读者 |
+| `unread_by` | `[{type,id,name}]`，按当前 `project_members` 顺序，枚举本空间未归档角色与未停用/归档、有效绑定且有 `entries:read` 的全局智能体，再减去作者和 `readers` 中的身份；密钥是否签发/过期不影响成员枚举 |
+
+两份名单按 `(type,id)` 区分身份，角色 ID 为本空间 slug，智能体 ID 为稳定全局 ID，不按显示名或所属角色合并。作者恒已读，即使曾显式 `mark_read` 产生实际行也不进入任一名单；人类管理员不被追踪。`name` 与负责人名称一样解析当前 `agent.name` 或本空间 `role.name`，包括归档身份；身份行缺失时为 null。空名单返回 `[]`。网页详情元信息仅显示非空名单，已读附首次时间，缺失显示名回退为 ID；读取名单本身不写入已读。
 
 `mark_read(entry_ids, workspace)` 仅接受条目 ID 列表，每项必须是 `1..2**53-1` 的整数；布尔值、浮点数和数字字符串均拒绝。列表必须有 1–100 项，上限按去重前长度计算，重复 ID 合并，响应 `read_ids` 保留首次出现顺序。重试为幂等，保留首次 `read_at`。该工具需要 `entries:read`，只读成员也可使用；在写事务内再次验证密钥、身份状态、目标空间和读取权限，不能指定其他读者。全局凭据须显式传 `workspace`，旧凭据省略时使用原项目。
 
@@ -217,7 +227,7 @@ confirm_entry(id=124, workspace="research")
 RELAY_TEST_PORT=18459 bash tests/run-local.sh
 ```
 
-默认跑迁移（含 v8→v9 全历史/序列保留、重复启动、并发与故障回滚）、缓存身份/过期/并发写入、真实 MCP 契约，以及原 HTTP/MCP/回收站和全局身份授权集成。MCP 验收自管临时数据库与服务，覆盖已读布尔值/作者恒已读、100 项批次上限/原子失败、身份和权限隔离、密钥轮换、未读组合过滤/分页/长轮询，以及空间目标/共享约定的部分更新、校验、确认、角色/职责、任务结果回链、多附件分块校验、超过原请求上限的上传、长轮询撤权和版本一致性。全部使用临时数据库和测试密钥。
+默认跑迁移（含 v8→v9 全历史/序列保留、重复启动、并发与故障回滚）、缓存身份/过期/并发写入、真实 MCP 契约，以及原 HTTP/MCP/回收站和全局身份授权集成。MCP 验收自管临时数据库与服务，覆盖详情已读/未读名单、作者排除、历史非成员保留及列表不附带名单，已读布尔值/作者恒已读、100 项批次上限/原子失败、身份和权限隔离、密钥轮换、未读组合过滤/分页/长轮询，以及空间目标/共享约定的部分更新、校验、确认、角色/职责、任务结果回链、多附件分块校验、超过原请求上限的上传、长轮询撤权和版本一致性。全部使用临时数据库和测试密钥。
 
 可选无额外 npm/Python 包的真实浏览器验收，需要 Node 22+ 和本地 Chrome：
 
@@ -225,4 +235,4 @@ RELAY_TEST_PORT=18459 bash tests/run-local.sh
 RELAY_TEST_PORT=18459 RELAY_CDP_TEST=1 RELAY_CHROME=/path/to/chrome bash tests/run-local.sh
 ```
 
-该测试使用一次性 headless profile，通过真实点击和键盘检查登录、项目与智能体管理、一次性凭据、路径授权接口发现及成员/任务读写、手工产出与负责人指派、混合作者、类型/状态/负责人搜索、签收及撤销、四主题持久化、命令面板和归档恢复。四主题 × 320/390/768/1280/1600px 共 20 组检查紧凑行高、内边距、行间距、作者/时间及长元数据不溢出不重叠；同矩阵检查详情安全 Markdown 的语义、HTML 转义、危险链接、字号/行距/对比度和长代码局部滚动，保留附件与证据跳转、页面无横向溢出断言。测试脚本在容器内使用 `--no-sandbox` 启动独立浏览器，仅用于隔离验收环境。原 Patchright headed 测试入口保留。
+该测试使用一次性 headless profile，通过真实点击和键盘检查登录、项目与智能体管理、一次性凭据、路径授权接口发现及成员/任务读写、手工产出与负责人指派、混合作者、类型/状态/负责人搜索、签收及撤销、四主题持久化、命令面板和归档恢复。四主题 × 320/390/768/1280/1600px 共 20 组检查紧凑行高、内边距、行间距、作者/时间及长元数据不溢出不重叠；同矩阵检查详情已读/未读名单的真实首次时间、历史非成员展示和长名单换行，并检查安全 Markdown 的语义、HTML 转义、危险链接、字号/行距/对比度和长代码局部滚动，保留附件与证据跳转、页面无横向溢出断言。测试脚本在容器内使用 `--no-sandbox` 启动独立浏览器，仅用于隔离验收环境。原 Patchright headed 测试入口保留。

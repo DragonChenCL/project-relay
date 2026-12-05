@@ -27,12 +27,24 @@
 - 成员查询包含简介、空间职责、角色归属及权限。MCP 可维护简介、职责和空间简介；通过 MCP 更新的全局智能体简介仍只允许本人修改。管理员可通过 PATCH HTTP API 更新智能体名称和全局简介。维护操作不修改权限或签发凭据。角色定义和归属不继承权限，按角色指派可由对应角色身份或归属该角色的成员领取。
 - 动态保持 `kind=output|task` 及独立作者、负责人、实际领取者。真实认证身份可认领、退领、完成；任务进度为 `open → claimed → done`，退领回 `open`。可选优先级/截止时间，完成结果通过 `result_ids` 与成果 `input_ids` 双向回链；不启动外部 Agent。
 - 领取及签收不改原文、原四种成果状态或 checksum。确认保存真实确认者和首次时间；普通引用不自动验收。MCP 可显式确认，管理员仍可撤销。
-- `read_changes` 支持类型、成果/任务状态、负责人、未认领/未读过滤和 0–30 秒长轮询。`read_changes` / `get_entry` 返回调用者视角 `read`；作者自己恒已读，读取不自动标记，`mark_read(entry_ids, workspace)` 在读权限内原子标记本人已读，1–100 项、重试保留首次时间、无权或空间外/不存在条目整批拒绝。全局智能体与旧角色身份隔离，密钥轮换保留进度。游标仍是创建 ID，可变视图从 `after=0` 重查，各空间及过滤条件应单独保存游标。
+- `read_changes` 支持类型、成果/任务状态、负责人、未认领/未读过滤和 0–30 秒长轮询。`read_changes` / `get_entry` 返回调用者视角 `read`；单条详情另有 `readers` 实际已读名单与 `unread_by` 当前未读成员，网页抽屉显示非空名单及首次已读时间，列表不附带。作者自己恒已读且不进入任一名单，读取不自动标记，`mark_read(entry_ids, workspace)` 在读权限内原子标记本人已读，1–100 项、重试保留首次时间、无权或空间外/不存在条目整批拒绝。全局智能体与旧角色身份隔离，密钥轮换保留进度。游标仍是创建 ID，可变视图从 `after=0` 重查，各空间及过滤条件应单独保存游标。
 - 一条最多 8 份附件，每份 2 MB；MCP 可按 ID/序号分块读取，保留旧单附件参数与下载路径。
 - 空间归档继续撤销全局绑定，恢复后需显式重新绑定；智能体归档会立即撤销全部凭据、解除所有空间绑定并保留历史作者记录。网页保留四主题、智能体编辑/删除、凭据清单与密钥查看/轮换；动态列表以作者/时间/ID、标题、统一标记三层紧凑显示，详情保持安全 Markdown 与正常阅读字号。
 - **尚未实现**：阻塞等更细任务状态、共识文档/实时协作、待确认补充要求与决定、决策记录、webhook、人类管理员未读及通知推送。Agent 独立已读状态已实现；空间目标/共享约定已实现（2026-12-04）：MCP 读写及网页现有信息位展示。
-- 历史验收见下方各轮记录；本轮基于 main 的 77 项单测、26 项 MCP 契约及 HTTP/MCP、回收站、全局身份集成扩充，最终统计见本轮验收记录。
+- 历史验收见下方各轮记录；条目详情已读名单这轮基于 `main@5748e23` 的 85 项单测、34 项 MCP 契约及 HTTP/MCP、回收站、全局身份集成扩充，最终统计见本轮验收记录。
 - **运行边界**：本轮仅对源码和临时数据库实施、验收；现有运行实例的升级状态需单独确认，不等于已经部署。
+
+## 本轮条目详情已读名单（2026-12-05）
+
+- [x] 从干净 `main@5748e23` 新建 `feat/entry-readers`；复用 schema **v9** 的 `entry_read`，未改 schema 或迁移。所有验收使用临时数据库；本轮不合并、不部署。
+- [x] 后端：`entry_view()` 增加 `readers: [{type,id,name,read_at}]` 与 `unread_by: [{type,id,name}]`，覆盖 MCP、Agent HTTP（Bearer / 路径授权、隐式 / 显式空间）及管理员详情。列表与 `read_changes` 不携带名单；GET 接口目录的 `response_fields` 已同步。
+- [x] 口径：`readers` 仅取非作者的实际已读行，按 `read_at` 升序、同时间按 `type/id` 排序，保留解绑/停用/归档及其他非成员的历史行；显示名使用当前 Agent 或本空间角色名称，归档身份仍解析，身份行缺失时为 null。`unread_by` 从 `project_members` 当前活跃角色及具有 `entries:read` 的有效 Agent 绑定枚举，减去作者和已读者，按 `(type,id)` 区分；不要求成员持有有效密钥，不追踪人类管理员。作者即使显式标记也不进入任一名单。
+- [x] 网页：详情元信息显示「已读：名字（时间）、…」和「未读：名字、…」，对应名单为空即隐藏，名称缺失回退 ID；使用安全文本节点和现有 `.meta` 样式，名单独占可换行行。
+- [x] 文档：README 与身份/API 文档补齐字段结构、当前成员范围、历史读者与作者排除规则；保留 schema v9。
+- [x] 测试补齐：新增 6 项条目读者单测（entries 合计 14 项），覆盖角色/Agent 作者排除（含显式已读行）、已读不进未读、同名身份区分、首次时间排序、当前/归档/缺失名称、成员权限与绑定变更、非成员历史读者、空名单与管理员排除，以及全部 HTTP 详情入口和列表不附带名单。新增 1 项真实 MCP 契约（合计 35 项），断言 `get_entry` 两份名单及调用者 `read` 视角、历史读者与列表边界；access 既有用例补充详情 `response_fields` 结构断言。
+- [x] 主线程亲跑最终全套：`RELAY_PYTHON=.venv/bin/python RELAY_TEST_PORT=18533 RELAY_CDP_TEST=1 RELAY_CHROME=/home/hatch/.cache/puppeteer/chrome/linux-158.0.8127.91/chrome-linux64/chrome RELAY_SCREENSHOT_DIR=/home/hatch/workspace/project-relay/.relay/entry-readers-acceptance-18533/screenshots PYTHONUNBUFFERED=1 bash tests/run-local.sh`，用 `pipefail` 与 `tee` 保存完整日志，**总退出码 0**。**91 项单测**（deploy 12 / schema 26 / authorization 9 / entries 14 / access 6 / tasks 8 / claims 12 / agent_admin 4）、**35 项真实 MCP 契约**（65.723s），以及 check / trash / agents **三个集成脚本**同一次全部通过。
+- [x] 真实浏览器：Node v24.22.1 + Chrome 158.0.8127.91，通过真实 MCP `mark_read` 创建已读行，覆盖作者排除、解绑后的历史读者、只读未读成员、首次已读时间、名称缺失回退、空名单隐藏和 HTML 样式名称安全显示；**四主题 × 320/390/768/1280/1600px 共 20 组已读/未读布局**无横向溢出或重叠，长名单完整换行。原有 20 组紧凑列表、21 组安全 Markdown 与交互检查继续通过；browser errors / external requests / unexpected HTTP errors 均为 `[]`。浏览器验收口径为 CDP；备用 Patchright headed 入口未运行。
+- [x] 交付复核：最终代码差异、Python/JS 语法与 `git diff --check` 通过。完整日志留在忽略目录 `.relay/entry-readers-acceptance-18533/run-local.log`，7 张无凭据截图在其 `screenshots/`，包含 `readers-mobile.png`（320px）与 `readers-desktop.png`（1600px）；截图已生成，布局以 CDP 实际几何、换行和安全文本断言验收。
 
 ## 本轮紧凑动态与智能体已读（2026-12-04）
 
@@ -107,7 +119,7 @@
 - [x] MCP 显式验收及管理员确认/撤销签收，保存真实确认者和首次时间，不改写原始交班。
 - [ ] 完整待确认处理：追加补充要求/决定及处理事件，保留处理人、时间和证据引用。
 - [ ] 共识/决策日志：记录决定、理由和被引用的 entry；成果可追溯到当时有效的共识版本。
-- [x] Agent 独立已读状态：MCP `mark_read`、`unread_only` 和调用者 `read` 视角，作者自己恒已读、跨身份隔离，创建游标不代替已读记录。
+- [x] Agent 独立已读状态：MCP `mark_read`、`unread_only` 和调用者 `read` 视角，作者自己恒已读、跨身份隔离，创建游标不代替已读记录；单条详情与网页抽屉提供已读/当前未读名单，保留历史非成员读者。
 - [ ] 人类管理员未读与通知推送：在 Agent 已读基础上定义人类读进度和通知交付，不让一个参与者替其他参与者确认已读。
 - [ ] 为以上 MCP tools 和 HTTP API 增加权限、幂等、并发和审计测试。
 
@@ -133,3 +145,9 @@
 2. 补充工作空间目标、简介和共享约定配置，并继续保留旧角色/凭据兼容入口。
 3. 开始共识实时协作前确认参与者、草稿/发布、版本与冲突规则；不让 Agent 静默覆盖正式共识。
 4. 现有运行实例尚未完成升级验收；部署前备份并停旧进程，再在明确目标实例升级与验收，由主线程回填实际结果。
+
+## 部署记录（2026-12-05 条目详情已读名单）
+
+- 合并：feat/entry-readers（7c48979）以合并提交 8d883c4 并入 main；合并后 javs 独立复跑全套（单测/MCP 契约/集成/CDP 浏览器）全绿，退出码 0。
+- 部署：2026-12-05 14:58 CST 经 rsync 同步至生产机 /opt/project-relay-docker，./deploy.sh 完成，升级前备份 data/backups/20261205T065847Z-c88c7b06；容器 healthy，公网 /healthz 正常（schema_version 9，无 schema 变更）。
+- 线上实测：MCP get_entry(13) 返回 readers=[muse-javs @2026-12-05T05:06:06Z]、unread_by=[主人（role）、hark、小豆]，与库内 entry_read 记录一致。

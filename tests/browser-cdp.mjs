@@ -28,7 +28,7 @@ const browser = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-dev-
 let socket;
 const pending = new Map();
 let serial = 0, loggedIn = false, initial401 = 0, documentNavigation = 0;
-const errors = [], external = [], httpErrors = [], screenshots = [], searchLayouts = [], feedLayouts = [], markdownLayouts = [];
+const errors = [], external = [], httpErrors = [], screenshots = [], searchLayouts = [], feedLayouts = [], markdownLayouts = [], readLayouts = [];
 const inFlight = new Map(), expectedHttpErrors = new Map();
 try {
   const endpoint = await new Promise((accept, reject) => {
@@ -190,6 +190,29 @@ try {
     assert.equal(layout.executed, false, 'Markdown never executes raw HTML');
     markdownLayouts.push(layout);
   };
+  const checkReadDetails = async (entry, {wrapped = false, matrix = false} = {}) => {
+    assert(Array.isArray(entry.readers) && Array.isArray(entry.unread_by), 'Entry detail exposes both read-state lists');
+    for (const reader of entry.readers) assert.equal(Number.isNaN(Date.parse(reader.read_at)), false, 'Read details use a persisted timestamp');
+    const layout = await evaluate(`(()=>{const entry=${JSON.stringify({readers:entry.readers, unread_by:entry.unread_by})},meta=document.querySelector('#details .detail-meta'),readers=meta.querySelector('.entry-readers'),unread=meta.querySelector('.entry-unread-by'),rows=[...meta.querySelectorAll('.entry-readers,.entry-unread-by')],overflow=[];
+      const bounds=meta.getBoundingClientRect(),styles=rows.map(n=>{const box=n.getBoundingClientRect(),style=getComputedStyle(n),range=document.createRange();range.selectNodeContents(n);const fragments=[...range.getClientRects()];
+        if(n.scrollWidth>n.clientWidth+1||box.left<bounds.left-1||box.right>bounds.right+1||fragments.some(r=>r.left<box.left-1||r.right>box.right+1))overflow.push(n.className);
+        return {className:n.className,fontSize:parseFloat(style.fontSize),lineHeight:parseFloat(style.lineHeight),color:style.color,lines:new Set(fragments.map(r=>Math.round(r.top))).size,visible:box.width>0&&box.height>0};});
+      return {theme:document.documentElement.dataset.theme,width:innerWidth,readers:readers?.textContent??null,unreadBy:unread?.textContent??null,
+        expectedReaders:entry.readers.length?'已读：'+entry.readers.map(r=>(r.name??r.id)+'（'+date(r.read_at)+'）').join('、'):null,expectedUnread:entry.unread_by.length?'未读：'+entry.unread_by.map(r=>r.name??r.id).join('、'):null,
+        expectedColor:getComputedStyle(meta.querySelector('span.meta')).color,styles,overflow,metaOverflow:meta.scrollWidth>meta.clientWidth+1,overlap:!!readers&&!!unread&&readers.getBoundingClientRect().bottom>unread.getBoundingClientRect().top+1,
+        childElements:rows.reduce((sum,n)=>sum+n.childElementCount,0),executed:!!window.__relayUnsafe};})()`);
+    assert.equal(layout.readers, layout.expectedReaders, 'Read row shows every current name or fallback ID with its persisted time, and hides an empty list');
+    assert.equal(layout.unreadBy, layout.expectedUnread, 'Unread row shows every current name or fallback ID, and hides an empty list');
+    assert.equal(layout.styles.length, Number(entry.readers.length > 0) + Number(entry.unread_by.length > 0), 'Only nonempty read-state rows exist');
+    assert(layout.styles.every(row => row.visible && row.fontSize === 11 && row.lineHeight >= row.fontSize * 1.7 && row.color === layout.expectedColor), 'Read state preserves visible meta typography and theme color: ' + JSON.stringify(layout));
+    assert.deepEqual(layout.overflow, [], 'Long names and times wrap within the detail metadata: ' + JSON.stringify(layout));
+    assert.equal(layout.metaOverflow, false, 'Read state does not widen the metadata');
+    assert.equal(layout.overlap, false, 'Read and unread rows never overlap');
+    assert.equal(layout.childElements, 0, 'Reader names and timestamps are DOM text, including HTML-like names');
+    assert.equal(layout.executed, false, 'Reader names never execute HTML');
+    if (wrapped) assert(layout.styles.every(row => row.lines > 1), 'Long read names/times and unread names remain complete across multiple lines: ' + JSON.stringify(layout));
+    if (matrix) readLayouts.push(layout);
+  };
   const shot = async name => {
     if (!screenshotDir) return;
     assert.equal(await evaluate(`!!document.querySelector('#modal[open] .credential-section') || /(?:pa|pr)_[A-Za-z0-9_-]{43}/.test(document.body.innerText)`), false, 'Never screenshot credentials');
@@ -216,6 +239,28 @@ try {
       body:${JSON.stringify(JSON.stringify(data))}});return {status:response.status,body:await response.json()};})()`);
     assert.equal(result.status, status, 'Expected HTTP status for ' + redact(new URL(path, base).pathname));
     return result.body;
+  };
+  const initializedMcpTokens = new Set();
+  let mcpRequestId = 0;
+  // Match tests/check.py's stateless JSON-RPC transport; mark_read has no HTTP API route.
+  const mcpRequest = async (token, method, params, notification = false) => {
+    const message = {jsonrpc:'2.0', method, params, ...(notification ? {} : {id:++mcpRequestId})};
+    const response = await evaluate(`(async()=>{const response=await fetch('/mcp',{method:'POST',credentials:'omit',headers:${JSON.stringify({'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:'Bearer ' + token})},body:${JSON.stringify(JSON.stringify(message))}});return {status:response.status,body:response.status===202?null:await response.json()};})()`);
+    assert.equal(response.status, notification ? 202 : 200, 'MCP transport accepts ' + method);
+    if (notification) return;
+    assert.equal(response.body.error, undefined, 'MCP JSON-RPC succeeds: ' + redact(JSON.stringify(response.body.error)));
+    return response.body.result;
+  };
+  const mcpTool = async (token, name, arguments_) => {
+    if (!initializedMcpTokens.has(token)) {
+      const initialized = await mcpRequest(token, 'initialize', {protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'Project-Relay-Browser-CDP',version:'1'}});
+      assert.equal(initialized.serverInfo.name, 'project-relay');
+      await mcpRequest(token, 'notifications/initialized', {}, true);
+      initializedMcpTokens.add(token);
+    }
+    const result = await mcpRequest(token, 'tools/call', {name,arguments:arguments_});
+    assert.equal(Boolean(result.isError), false, 'MCP ' + name + ' succeeds: ' + redact(JSON.stringify(result.content)));
+    return result.structuredContent ?? JSON.parse(result.content.filter(item => item.type === 'text').map(item => item.text).join('\n'));
   };
   const rowText = title => evaluate(`([...document.querySelectorAll('.feed-row')].find(n=>n.querySelector('.entry-title')?.textContent===${JSON.stringify(title)}))?.textContent`);
   const claimDetail = async (entry, name) => {
@@ -386,6 +431,10 @@ try {
   assert.equal(markdown.language, 'js');
   assert.deepEqual(markdown.links, ['https://example.com/evidence?scope=relay'], 'Unsafe and protocol-relative Markdown URLs stay literal');
   await checkMarkdownLayout();
+  const initiallyUnread = await api(project + '/entries/' + globalItem.id);
+  assert.deepEqual(initiallyUnread.readers, [], 'Opening a detail never marks a member read');
+  assert.deepEqual(initiallyUnread.unread_by.map(member => member.type + ':' + member.id), ['role:scout'], 'Only the non-author member is initially unread');
+  await checkReadDetails(initiallyUnread);
   assert((await evaluate('document.querySelector("#details").textContent')).includes('智能体 · ' + agentName));
   await key('Escape');
   await wait('!document.querySelector("#detail").open');
@@ -555,6 +604,38 @@ try {
   await filter();
   await wait('document.querySelector(".stats .stat:last-child [data-count-target]")?.textContent==="4"');
 
+  // Use real MCP read rows, including an explicitly marked author and a former member.
+  const readerName = '历史读者' + 'LongReader'.repeat(3) + '<img src=x onerror="window.__relayUnsafe=true">';
+  const unreadName = '未读协作员' + '交接证据与验收记录'.repeat(8) + '<b>纯文本</b>';
+  assert(readerName.length <= 90 && unreadName.length <= 90, 'Long-name fixtures fit the public API limits');
+  const historicalReader = await api('/admin/agents', 'POST', {slug:'read-history-' + suffix,name:readerName});
+  await api(project + '/agents/' + historicalReader.id, 'PUT', {permissions:['entries:read'],duties:'Browser read-state fixture'});
+  const readKey = await api('/admin/agents/' + historicalReader.id + '/key', 'POST', {});
+  secrets.push(readKey.token);
+  assert.deepEqual(await mcpTool(readKey.token, 'mark_read', {entry_ids:[globalItem.id],workspace:slug}), {project:slug,read_ids:[globalItem.id]});
+  await mcpTool(legacy.token, 'mark_read', {entry_ids:[globalItem.id],workspace:slug});
+  await mcpTool(global.token, 'mark_read', {entry_ids:[globalItem.id],workspace:slug});
+  await api(project + '/agents/' + historicalReader.id, 'DELETE', {});
+  const unreadAgent = await api('/admin/agents', 'POST', {slug:'unread-browser-' + suffix,name:unreadName});
+  await api(project + '/agents/' + unreadAgent.id, 'PUT', {permissions:['entries:read'],duties:'Browser unread-state fixture'});
+  const readReceiptDetail = await api(project + '/entries/' + globalItem.id);
+  assert.deepEqual(new Set(readReceiptDetail.readers.map(member => member.type + ':' + member.id)), new Set(['role:scout','agent:' + historicalReader.id]), 'Readers retain the former member and exclude the explicitly marked author');
+  assert.equal(readReceiptDetail.readers.find(member => member.id === historicalReader.id)?.name, readerName, 'Historical read records resolve the current display name');
+  assert.deepEqual(readReceiptDetail.unread_by.map(member => member.type + ':' + member.id), ['agent:' + unreadAgent.id], 'A newly bound read-only member appears as unread');
+  await refresh();
+  await openEntry(globalTitle);
+  await checkReadDetails(readReceiptDetail, {wrapped:true});
+  await key('Escape');
+  await wait('!document.querySelector("#detail").open');
+
+  // A missing historical identity cannot be created through the public API. Alter
+  // only names in one real response to exercise null fallbacks without changing DB rows.
+  const fallbackDetail = {...readReceiptDetail,readers:readReceiptDetail.readers.map(member => ({...member,name:null})),unread_by:readReceiptDetail.unread_by.map(member => ({...member,name:null}))};
+  await evaluate(`(async()=>{const realApi=api;try{api=async(path,...args)=>{const value=await realApi(path,...args);return path===${JSON.stringify(project + '/entries/' + globalItem.id)}?{...value,readers:value.readers.map(member=>({...member,name:null})),unread_by:value.unread_by.map(member=>({...member,name:null}))}:value;};await detail(${JSON.stringify(globalItem.id)},${JSON.stringify(slug)});}finally{api=realApi;}return true;})()`);
+  await checkReadDetails(fallbackDetail);
+  await key('Escape');
+  await wait('!document.querySelector("#detail").open');
+
   // All four theme controls must persist through a full document reload.
   for (const theme of ['cyan','amber','light','violet']) {
     await click(`#theme-switcher [data-theme="${theme}"]`);
@@ -580,6 +661,11 @@ try {
       await openEntry(globalTitle);
       await noOverflow('Markdown drawer ' + theme + ' ' + width + 'px');
       await checkMarkdownLayout();
+      await checkReadDetails(readReceiptDetail, {wrapped:true,matrix:true});
+      if (theme === 'violet' && [320,1600].includes(width)) {
+        await evaluate('(()=>{document.querySelector("#details").scrollTo({top:0,left:0,behavior:"instant"});return true;})()');
+        await shot(width === 320 ? 'readers-mobile' : 'readers-desktop');
+      }
       await key('Escape');
       await wait('!document.querySelector("#detail").open');
     }
@@ -673,6 +759,20 @@ try {
   assert.equal((await api(project)).items.length, 6, 'Archive/restore preserves the complete feed');
   assert.equal((await api(project + '/entries/' + legacyItem.id)).kind, 'output');
   assert.equal((await api(project + '/entries/' + globalItem.id)).agent_id, agent.id);
+  const restoredEmptyDetail = await api(project + '/entries/' + manualOutput.id);
+  assert.deepEqual(restoredEmptyDetail.readers, [], 'Unmarked output has no explicit non-author readers');
+  assert.deepEqual(restoredEmptyDetail.unread_by, [], 'Restored project has only the output author as an active member');
+  await openEntry(manualOutputTitle);
+  await checkReadDetails(restoredEmptyDetail);
+  await key('Escape');
+  await wait('!document.querySelector("#detail").open');
+  const restoredReadDetail = await api(project + '/entries/' + globalItem.id);
+  assert.deepEqual(restoredReadDetail.readers, readReceiptDetail.readers, 'Archiving and restoring retain historical readers and their first read times');
+  assert.deepEqual(restoredReadDetail.unread_by, [], 'Revoked bindings no longer appear in unread members');
+  await openEntry(globalTitle);
+  await checkReadDetails(restoredReadDetail);
+  await key('Escape');
+  await wait('!document.querySelector("#detail").open');
   await click('#logout');
   await wait('!document.querySelector("#gate").hidden && document.querySelector("#desk").hidden');
   await delay(100);
@@ -680,12 +780,14 @@ try {
   assert.deepEqual(external, [], 'External requests');
   assert.deepEqual(httpErrors, [], 'Unexpected HTTP errors (initial login 401 and asserted claim conflicts only)');
   assert([...expectedHttpErrors.values()].every(count => count === 0), 'Every expected claim rejection was observed');
-  if (screenshotDir) assert.equal(screenshots.length, 5, 'Keep the five credential-free visual review captures');
+  if (screenshotDir) assert.equal(screenshots.length, 7, 'Keep five existing captures and two read-state detail captures for visual review');
   assert.equal(feedLayouts.length, 20, 'Compact feed covers four themes at all five widths');
   assert.equal(markdownLayouts.length, 21, 'Markdown safety and readability cover the initial drawer plus the full theme/width matrix');
-  console.log('PASS: real UI login/project/role/identity/credentials/binding; safe member descriptions/duties and role-description editing; cookie-free path HTTP discovery, members and task read/write/self-claim; optional designated task publishing without auto-claim; designated claimant 403 and existing claimant 409; idempotent self-claim; admin claim registration UI and persisted claimant/source/time; kind/status/assignee/claimant filters; review/undo counts; four persistent themes; compact row height/padding/spacing, complete author/time and non-overlapping long metadata; attachment/evidence counts and detail navigation; safe semantic Markdown, readable typography/contrast and locally scrolling code across 4 themes x 320/390/768/1280/1600px; command keyboard; drawer dismissal; custom archive/cancel/restore; browser errors=[]; external requests=[]; unexpected HTTP errors=[]');
+  assert.equal(readLayouts.length, 20, 'Read/unread metadata covers four themes at all five widths');
+  console.log('PASS: real UI login/project/role/identity/credentials/binding; safe member descriptions/duties and role-description editing; cookie-free path HTTP discovery, members and task read/write/self-claim; optional designated task publishing without auto-claim; designated claimant 403 and existing claimant 409; idempotent self-claim; admin claim registration UI and persisted claimant/source/time; kind/status/assignee/claimant filters; review/undo counts; four persistent themes; compact row height/padding/spacing, complete author/time and non-overlapping long metadata; attachment/evidence counts and detail navigation; safe semantic Markdown, readable typography/contrast and locally scrolling code across 4 themes x 320/390/768/1280/1600px; real MCP readers/time, historical readers and author exclusion; safe long read/unread names and wrapping across the full theme/width matrix; missing-name ID fallbacks and empty-list hiding; command keyboard; drawer dismissal; custom archive/cancel/restore; browser errors=[]; external requests=[]; unexpected HTTP errors=[]');
   console.log('Compact feed layouts: ' + JSON.stringify(feedLayouts));
   console.log('Markdown layouts: ' + JSON.stringify(markdownLayouts));
+  console.log('Read/unread layouts: ' + JSON.stringify(readLayouts));
   console.log('Search icon spacing: ' + JSON.stringify(searchLayouts));
   if (screenshots.length) console.log('Screenshots: ' + screenshots.join(', '));
 } catch (error) {

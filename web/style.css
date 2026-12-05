@@ -609,6 +609,7 @@ dialog[open] { animation: relay-dialog-in .2s ease both; }
 #detail.entry-drawer #details { min-height: 0; flex: 1 1 auto; overflow-x: hidden; overflow-y: auto; padding: 24px; overscroll-behavior: contain; }
 .detail-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin: 12px 0 22px; padding-bottom: 20px; border-bottom: 1px solid var(--border); color: var(--text-muted); font-size: 11px; line-height: 1.9; overflow-wrap: anywhere; }
 .detail-meta > div { display: grid; gap: 3px; }
+.detail-meta > .entry-readers, .detail-meta > .entry-unread-by { min-width: 0; flex: 1 1 100%; margin: 0; }
 .detail-meta strong { color: var(--text-secondary); font-size: 11px; font-weight: 500; }
 .detail-body { min-width: 0; color: var(--text-secondary); font-size: 13px; line-height: 1.95; white-space: pre-wrap; overflow-wrap: anywhere; }
 .detail-section { min-width: 0; margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--border); }

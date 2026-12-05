@@ -1215,5 +1215,79 @@ class MCPFeatureTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs((await self.detail(item))['read'], True)
 
 
+    @protocol_case
+    async def test_35_entry_reader_contract_separates_authors_reads_current_members_and_lists(self):
+        legacy_token = self.role_keys['writer']['token']
+        legacy_reader = self.role_keys['reader']['token']
+        await self.req('/admin/agents/' + self.writer['id'], 'PATCH', {'name': 'writer'})
+        await self.req('/admin/agents/' + self.worker['id'], 'PATCH', {'name': 'reader'})
+        item, _ = await self.publish()
+        legacy_item, _ = await self.publish(token=legacy_token)
+        before = self.snapshot(item)
+        await self.call('mark_read', {'entry_ids': [item]})
+        await self.call('mark_read', {'entry_ids': [legacy_item]}, token=legacy_token, url_only=True)
+        own = await self.detail(item)
+        self.assertIs(own['read'], True)
+        self.assertEqual(own['readers'], [], 'an explicit author receipt must still be excluded')
+        self.assertCountEqual(own['unread_by'], [
+            {'type': 'role', 'id': 'writer', 'name': 'writer'},
+            {'type': 'role', 'id': 'other', 'name': 'other'},
+            {'type': 'role', 'id': 'reader', 'name': 'reader'},
+            {'type': 'agent', 'id': self.worker['id'], 'name': 'reader'},
+            {'type': 'agent', 'id': self.reader['id'], 'name': self.reader['name']},
+        ])
+        legacy_own = await self.detail(legacy_item, token=legacy_token, url_only=True)
+        self.assertIs(legacy_own['read'], True)
+        self.assertEqual(legacy_own['readers'], [])
+        self.assertCountEqual(legacy_own['unread_by'], [
+            {'type': 'role', 'id': 'other', 'name': 'other'},
+            {'type': 'role', 'id': 'reader', 'name': 'reader'},
+            {'type': 'agent', 'id': self.writer['id'], 'name': 'writer'},
+            {'type': 'agent', 'id': self.worker['id'], 'name': 'reader'},
+            {'type': 'agent', 'id': self.reader['id'], 'name': self.reader['name']},
+        ])
+        self.assertEqual({row[1:3] for row in self.read_records()},
+                         {('agent', self.writer['id']), ('role', 'writer')})
+        await self.call('mark_read', {'entry_ids': [item]}, token=self.worker_token)
+        await self.call('mark_read', {'entry_ids': [item]}, token=legacy_reader, url_only=True)
+        recorded = {(row[1], row[2]): row[3] for row in self.read_records() if row[0] == item}
+        expected_readers = [
+            {'type': 'agent', 'id': self.worker['id'], 'name': 'reader',
+             'read_at': recorded[('agent', self.worker['id'])]},
+            {'type': 'role', 'id': 'reader', 'name': 'reader', 'read_at': recorded[('role', 'reader')]},
+        ]
+        expected_unread = [
+            {'type': 'role', 'id': 'writer', 'name': 'writer'},
+            {'type': 'role', 'id': 'other', 'name': 'other'},
+            {'type': 'agent', 'id': self.reader['id'], 'name': self.reader['name']},
+        ]
+        for token, read, url_only in ((self.token, True, False), (self.worker_token, True, False),
+                                      (self.reader_token, False, False), (legacy_token, False, True),
+                                      (legacy_reader, True, True)):
+            with self.subTest(caller_read=read, url_only=url_only, author=token == self.token):
+                detail = await self.detail(item, token=token, url_only=url_only)
+                self.assertIs(detail['read'], read)
+                self.assertCountEqual(detail['readers'], expected_readers)
+                self.assertCountEqual(detail['unread_by'], expected_unread)
+                page = await self.call('read_changes', token=token, url_only=url_only)
+                self.assertEqual([row['id'] for row in page['items']], [item, legacy_item])
+                self.assertIs(page['items'][0]['read'], read)
+                for row in page['items']:
+                    self.assertNotIn('readers', row)
+                    self.assertNotIn('unread_by', row)
+        await self.call('mark_read', {'entry_ids': [item]}, token=self.worker_token)
+        self.assertCountEqual((await self.detail(item))['readers'], expected_readers)
+        await self.req('/admin/agents/' + self.worker['id'], 'PATCH', {'name': 'Former worker'})
+        await self.req(self.p + '/agents/' + self.worker['id'], 'DELETE')
+        expected_readers[0]['name'] = 'Former worker'
+        retained = await self.detail(item, token=self.reader_token)
+        self.assertIs(retained['read'], False)
+        self.assertCountEqual(retained['readers'], expected_readers)
+        self.assertCountEqual(retained['unread_by'], expected_unread)
+        await self.detail(item, token=self.worker_token, error=True)
+        self.assertEqual(self.snapshot(item), before)
+        self.assertEqual(len(self.read_records()), 4)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

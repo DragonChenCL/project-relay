@@ -45,9 +45,9 @@ class AdminEntryTests(unittest.TestCase):
         self.payload = {'role': 'writer', 'job': 'manual-batch', 'run_id': str(uuid.uuid4()),
                         'status': 'needs_review', 'title': '手工交班', 'content': '核对证据后签收。'}
 
-    def write(self, path, data, code=200, *, origin=True):
+    def write(self, path, data, code=200, *, origin=True, method='POST'):
         headers = {'Origin': relay.ORIGIN} if origin else {}
-        response = self.client.post(path, json=data, headers=headers)
+        response = self.client.request(method, path, json=data, headers=headers)
         self.assertEqual(response.status_code, code, response.text)
         return response.json()
 
@@ -269,6 +269,223 @@ class AdminEntryTests(unittest.TestCase):
         with relay.con() as c:
             self.assertEqual(c.execute('SELECT count(*) FROM entry').fetchone()[0], 3)
             self.assertEqual(c.execute('PRAGMA foreign_key_check').fetchall(), [])
+
+
+class EntryReaderTests(unittest.TestCase):
+    setUp = AdminEntryTests.setUp
+    write = AdminEntryTests.write
+    read = AdminEntryTests.read
+    snapshot = AdminEntryTests.snapshot
+
+    def agent(self, slug, permissions=('entries:read',), *, project='one', key=True, name=None):
+        identity = self.write('/admin/agents', {'slug': slug, 'name': name or slug}, 201)
+        if project is not None:
+            self.write('/admin/projects/' + project + '/agents/' + identity['id'],
+                       {'permissions': list(permissions)}, method='PUT')
+        issued = self.write('/admin/agents/' + identity['id'] + '/key', {}, 201) if key else None
+        return identity, issued
+
+    def mark(self, token, item, at='2025-01-02T03:04:05+00:00'):
+        with mock.patch.object(relay, 'now', return_value=at):
+            result = relay.mark_entries_read(relay.principal(token), [item], 'one')
+        self.assertEqual(result, {'project': 'one', 'read_ids': [item]})
+
+    def test_role_and_agent_authors_are_excluded_even_after_explicit_mark_read(self):
+        # A global identity may share its slug/name with the legacy author role.
+        identity, key = self.agent('writer', ('entries:read', 'entries:write'))
+        role_key = self.write(self.p + '/keys', {'role': 'writer'}, 201)
+        reader_key = self.write(self.p + '/keys', {'role': 'reader'}, 201)
+        role_item = self.write(self.p + '/entries', self.payload, 201)['id']
+        payload = {k: v for k, v in self.payload.items() if k != 'role'}
+        response = self.client.post('/api/v1/workspaces/one/entries', json=payload,
+                                    headers={'Authorization': 'Bearer ' + key['token']})
+        self.assertEqual(response.status_code, 201, response.text)
+        agent_item = response.json()['id']
+        for item, author_type, author_id, token, other_author in (
+            (role_item, 'role', 'writer', role_key['token'],
+             {'type': 'agent', 'id': identity['id'], 'name': 'writer'}),
+            (agent_item, 'agent', identity['id'], key['token'],
+             {'type': 'role', 'id': 'writer', 'name': 'writer'}),
+        ):
+            with self.subTest(author_type=author_type):
+                self.mark(token, item)
+                with relay.con() as c:
+                    self.assertIsNotNone(c.execute('''SELECT read_at FROM entry_read
+                        WHERE entry_id=? AND reader_type=? AND reader_id=?''',
+                        (item, author_type, author_id)).fetchone())
+                detail = self.read(self.p + '/entries/' + str(item))
+                self.assertEqual(detail['readers'], [])
+                self.assertCountEqual(detail['unread_by'], [other_author,
+                    {'type': 'role', 'id': 'other', 'name': 'other'},
+                    {'type': 'role', 'id': 'reader', 'name': 'reader'}])
+                self.mark(reader_key['token'], item)
+                detail = self.read(self.p + '/entries/' + str(item))
+                self.assertEqual(detail['readers'], [
+                    {'type': 'role', 'id': 'reader', 'name': 'reader',
+                     'read_at': '2025-01-02T03:04:05+00:00'}])
+                self.assertCountEqual(detail['unread_by'], [other_author,
+                    {'type': 'role', 'id': 'other', 'name': 'other'}])
+
+    def test_same_named_role_and_agent_keep_separate_read_receipts_and_unread_members(self):
+        identity, key = self.agent('reader')
+        legacy = self.write(self.p + '/keys', {'role': 'reader'}, 201)['token']
+        item = self.write(self.p + '/entries', self.payload, 201)['id']
+        self.mark(legacy, item)
+        detail = self.read(self.p + '/entries/' + str(item))
+        self.assertEqual(detail['readers'], [
+            {'type': 'role', 'id': 'reader', 'name': 'reader',
+             'read_at': '2025-01-02T03:04:05+00:00'}])
+        self.assertCountEqual(detail['unread_by'], [
+            {'type': 'role', 'id': 'other', 'name': 'other'},
+            {'type': 'agent', 'id': identity['id'], 'name': 'reader'}])
+        self.assertIs(relay.entry('one', item, agent=relay.principal(key['token']))['read'], False)
+        self.mark(key['token'], item)
+        detail = self.read(self.p + '/entries/' + str(item))
+        self.assertEqual(detail['readers'], [
+            {'type': 'agent', 'id': identity['id'], 'name': 'reader',
+             'read_at': '2025-01-02T03:04:05+00:00'},
+            {'type': 'role', 'id': 'reader', 'name': 'reader',
+             'read_at': '2025-01-02T03:04:05+00:00'}])
+        self.assertEqual(detail['unread_by'], [{'type': 'role', 'id': 'other', 'name': 'other'}])
+
+    def test_reader_history_orders_times_and_ties_and_resolves_current_archived_or_missing_names(self):
+        first, first_key = self.agent('first', name='Original agent name')
+        second, second_key = self.agent('second')
+        early, tied, late = ('2025-01-01T00:00:00+00:00', '2025-01-02T00:00:00+00:00',
+                             '2025-01-03T00:00:00+00:00')
+        item = self.write(self.p + '/entries', self.payload, 201)['id']
+        other = self.write(self.p + '/keys', {'role': 'other'}, 201)['token']
+        reader = self.write(self.p + '/keys', {'role': 'reader'}, 201)['token']
+        # Insert in the reverse of the required identity order at the tied time.
+        self.mark(other, item, tied)
+        for identity, key in sorted(((first, first_key), (second, second_key)),
+                                    key=lambda pair: pair[0]['id'], reverse=True):
+            self.mark(key['token'], item, tied)
+        self.mark(reader, item, early)
+        relay.maintain_role(relay.principal(other), 'other', 'Current role name', project='one')
+        self.write('/admin/agents/' + first['id'], {'name': 'Current agent name'}, method='PATCH')
+        self.write(self.q + '/roles', {'slug': 'other', 'name': 'Wrong workspace name'}, 201)
+        self.write(self.p + '/roles/other/archive', {})
+        self.write('/admin/agents/' + first['id'], {}, method='DELETE')
+        missing_agent = 'ag_' + '0' * 32
+        with relay.con() as c:
+            # Reader identities have no foreign key: retained receipts can outlive
+            # an identity, and another workspace's role cannot supply its name.
+            c.executemany('INSERT INTO entry_read(entry_id,reader_type,reader_id,read_at) VALUES(?,?,?,?)',
+                          [(item, 'role', 'outside', late), (item, 'agent', missing_agent, late)])
+        expected_agents = sorted([
+            {'type': 'agent', 'id': first['id'], 'name': 'Current agent name', 'read_at': tied},
+            {'type': 'agent', 'id': second['id'], 'name': 'second', 'read_at': tied},
+        ], key=lambda row: row['id'])
+        detail = self.read(self.p + '/entries/' + str(item))
+        self.assertEqual(detail['readers'], [
+            {'type': 'role', 'id': 'reader', 'name': 'reader', 'read_at': early},
+            *expected_agents,
+            {'type': 'role', 'id': 'other', 'name': 'Current role name', 'read_at': tied},
+            {'type': 'agent', 'id': missing_agent, 'name': None, 'read_at': late},
+            {'type': 'role', 'id': 'outside', 'name': None, 'read_at': late},
+        ])
+        self.assertEqual(detail['unread_by'], [])
+        with relay.con() as c:
+            self.assertEqual(c.execute('SELECT count(*) FROM entry_read WHERE entry_id=?', (item,)).fetchone()[0], 6)
+
+    def test_current_membership_changes_only_unread_and_preserves_nonmember_read_history(self):
+        active, _ = self.agent('active-without-key', key=False)
+        key_revoked, revoked_key = self.agent('key-revoked')
+        self.write('/admin/agents/' + key_revoked['id'] + '/revoke', {})
+        unbound, _ = self.agent('unbound', project=None, key=False)
+        history = {}
+        for state in ('no-permission', 'binding-revoked', 'disabled', 'archived', 'outside'):
+            history[state] = self.agent(state)
+        item = self.write(self.p + '/entries', self.payload, 201)['id']
+        fresh = self.write(self.p + '/entries', {**self.payload, 'run_id': str(uuid.uuid4())}, 201)['id']
+        for identity, key in history.values():
+            self.mark(key['token'], item)
+        role_key = self.write(self.p + '/keys', {'role': 'other'}, 201)['token']
+        self.mark(role_key, item)
+        self.write(self.p + '/roles/other/archive', {})
+        self.write(self.p + '/agents/' + history['no-permission'][0]['id'], {'permissions': []}, method='PUT')
+        self.write(self.p + '/agents/' + history['binding-revoked'][0]['id'], {}, method='DELETE')
+        self.write('/admin/agents/' + history['disabled'][0]['id'] + '/disable', {})
+        self.write('/admin/agents/' + history['archived'][0]['id'], {}, method='DELETE')
+        outsider = history['outside'][0]
+        self.write(self.q + '/agents/' + outsider['id'], {'permissions': ['entries:read']}, method='PUT')
+        self.write(self.p + '/agents/' + outsider['id'], {}, method='DELETE')
+        expected_unread = [
+            {'type': 'role', 'id': 'reader', 'name': 'reader'},
+            {'type': 'agent', 'id': active['id'], 'name': active['name']},
+            {'type': 'agent', 'id': key_revoked['id'], 'name': key_revoked['name']},
+        ]
+        detail = self.read(self.p + '/entries/' + str(item))
+        self.assertCountEqual(detail['readers'], [
+            {'type': 'agent', 'id': identity['id'], 'name': identity['name'],
+             'read_at': '2025-01-02T03:04:05+00:00'} for identity, _ in history.values()
+        ] + [{'type': 'role', 'id': 'other', 'name': 'other', 'read_at': '2025-01-02T03:04:05+00:00'}])
+        self.assertCountEqual(detail['unread_by'], expected_unread)
+        self.assertEqual(self.read(self.p + '/entries/' + str(fresh))['readers'], [])
+        self.assertCountEqual(self.read(self.p + '/entries/' + str(fresh))['unread_by'], expected_unread)
+        restored = history['binding-revoked'][0]
+        self.write(self.p + '/agents/' + restored['id'], {'permissions': ['entries:read']}, method='PUT')
+        self.assertCountEqual(self.read(self.p + '/entries/' + str(item))['unread_by'], expected_unread)
+        self.assertCountEqual(self.read(self.p + '/entries/' + str(fresh))['unread_by'], expected_unread + [
+            {'type': 'agent', 'id': restored['id'], 'name': restored['name']}])
+        with relay.con() as c:
+            self.assertEqual(c.execute('SELECT count(*) FROM agent_credential WHERE agent_id=?', (active['id'],)).fetchone()[0], 0)
+            self.assertEqual(c.execute('SELECT revoked FROM agent_credential WHERE id=?', (revoked_key['id'],)).fetchone()[0], 1)
+            self.assertEqual(c.execute('SELECT count(*) FROM entry_read WHERE entry_id=?', (item,)).fetchone()[0], 6)
+        self.assertNotIn(unbound['id'], {row['id'] for row in detail['unread_by']})
+
+    def test_empty_reader_and_unread_arrays_do_not_track_human_administrators(self):
+        item = self.write(self.p + '/entries', self.payload, 201)['id']
+        for role in ('other', 'reader'):
+            self.write(self.p + '/roles/' + role + '/archive', {})
+        detail = self.read(self.p + '/entries/' + str(item))
+        self.assertEqual((detail['readers'], detail['unread_by']), ([], []))
+        self.assertNotIn('read', detail)
+        token = self.write(self.p + '/keys', {'role': 'writer'}, 201)['token']
+        self.mark(token, item)
+        self.write(self.p + '/roles/writer/archive', {})
+        reviewed = self.write(self.p + '/entries/' + str(item) + '/review', {'confirmed': True})
+        self.assertEqual((reviewed['confirmed_by_type'], reviewed['confirmed_by']), ('admin', 'admin'))
+        self.assertEqual((reviewed['readers'], reviewed['unread_by']), ([], []))
+        with relay.con() as c:
+            self.assertEqual(c.execute('SELECT count(*) FROM entry_read WHERE entry_id=?', (item,)).fetchone()[0], 1)
+
+    def test_every_http_detail_exposes_reader_arrays_and_lists_keep_their_existing_shape(self):
+        identity, key = self.agent('seen')
+        legacy = self.write(self.p + '/keys', {'role': 'other'}, 201)['token']
+        item = self.write(self.p + '/entries', self.payload, 201)['id']
+        self.mark(key['token'], item)
+        expected_readers = [{'type': 'agent', 'id': identity['id'], 'name': 'seen',
+                             'read_at': '2025-01-02T03:04:05+00:00'}]
+        expected_unread = [{'type': 'role', 'id': role, 'name': role} for role in ('other', 'reader')]
+        admin = self.read(self.p + '/entries/' + str(item))
+        self.assertEqual(admin['readers'], expected_readers)
+        self.assertCountEqual(admin['unread_by'], expected_unread)
+        self.assertNotIn('read', admin)
+        admin_list = self.read(self.p)['items']
+        self.assertEqual([row['id'] for row in admin_list], [item])
+        for field in ('readers', 'unread_by'):
+            self.assertNotIn(field, admin_list[0])
+        for token, locations in (
+            (legacy, (('/api/v1', ''), ('/api/v1', '?workspace=one'), ('/api/v1/workspaces/one', ''))),
+            (key['token'], (('/api/v1', '?workspace=one'), ('/api/v1/workspaces/one', ''))),
+        ):
+            for base, query in locations:
+                for path_auth in (False, True):
+                    with self.subTest(global_agent=token == key['token'], base=base, query=query, path_auth=path_auth):
+                        prefix = '/connect/' + token if path_auth else ''
+                        headers = {} if path_auth else {'Authorization': 'Bearer ' + token}
+                        detail = self.read(prefix + base + '/entries/' + str(item) + query, headers=headers)
+                        self.assertEqual(detail['readers'], expected_readers)
+                        self.assertCountEqual(detail['unread_by'], expected_unread)
+                        self.assertIs(detail['read'], token == key['token'])
+                        page = self.read(prefix + base + '/entries' + query, headers=headers)
+                        self.assertEqual([row['id'] for row in page['items']], [item])
+                        for field in ('readers', 'unread_by'):
+                            self.assertNotIn(field, page['items'][0])
+        with relay.con() as c:
+            self.assertEqual(c.execute('SELECT count(*) FROM entry_read WHERE entry_id=?', (item,)).fetchone()[0], 1)
 
 
 if __name__ == '__main__':
